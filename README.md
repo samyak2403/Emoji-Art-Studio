@@ -20,8 +20,8 @@ Android app that turns photos into emoji and multicolor heart mosaics, processed
 Clone the repo and run Gradle from the project root:
 
 ```bash
-git clone https://github.com/samyak2403/Photo-from-emoji.git
-cd Photo-from-emoji
+git clone https://github.com/samyak2403/Emoji-Art-Studio.git
+cd Emoji-Art-Studio
 ./gradlew assembleDebug
 ./gradlew test
 ```
