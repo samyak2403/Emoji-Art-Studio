@@ -52,7 +52,6 @@ fun MagnifyingLoupe(
     val heartPaint = remember { HeartRenderer.createHeartPaint() }
     val heartPath = remember { AndroidPath() }
     val dstRect = remember { RectF() }
-    val matrixScratch = remember { FloatArray(20) }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         if (imageRect.width <= 0f || imageRect.height <= 0f) return@Canvas
@@ -129,6 +128,8 @@ fun MagnifyingLoupe(
                 MosaicMode.EMOJIS -> {
                     val tileIds = result.tileIds
                     val colors = result.cellColors
+                    var lastColor = 0
+                    var hasFilter = false
                     for (row in startRow..endRow) {
                         val rowOffset = row * cols
                         val cellTop = lensCenter.y + (row - centerRow) * zoomedCellPx
@@ -140,7 +141,11 @@ fun MagnifyingLoupe(
                             if ((color ushr 24) == 0) continue
                             val sprite = atlasProvider.getSprite(tid) ?: continue
                             val cellLeft = lensCenter.x + (col - centerCol) * zoomedCellPx
-                            spritePaint.colorFilter = atlasProvider.createTrueColorFilter(tid, color, matrixScratch)
+                            if (!hasFilter || color != lastColor) {
+                                lastColor = color
+                                hasFilter = true
+                                spritePaint.colorFilter = atlasProvider.createCleanStampFilter(color)
+                            }
                             dstRect.set(
                                 cellLeft,
                                 cellTop,

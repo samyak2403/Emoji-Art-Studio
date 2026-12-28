@@ -114,4 +114,19 @@ class EmojiMosaicEngineTest {
         assertEquals(156f / 220f, outG / outR, 0.005f)
         assertEquals(120f / 220f, outB / outR, 0.005f)
     }
+
+    @Test
+    fun cleanPortraitPaletteFocusesOnSimpleShapes() {
+        val clean = EmojiPalette.cleanPortraitGlyphs
+        assertTrue(clean.size >= 80)
+        assertTrue("❤️" in clean)
+        assertTrue("😊" in clean)
+        assertTrue("🔴" in clean)
+        assertTrue("⭐" in clean)
+        assertFalse("🇺🇸" in clean)
+        assertFalse("💩" in clean)
+        assertFalse("💀" in clean)
+        assertFalse("💯" in clean)
+        assertFalse("🥑" in clean)
+    }
 }

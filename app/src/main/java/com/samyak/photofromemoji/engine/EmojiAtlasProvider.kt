@@ -3,8 +3,11 @@ package com.samyak.photofromemoji.engine
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.LruCache
@@ -84,10 +87,18 @@ class EmojiAtlasProvider {
         synchronized(lock) {
             spriteCache.get(tileId)?.let { return it }
             val glyph = tiles[tileId].glyph
-            val bitmap = renderNormalizedSpriteLocked(glyph, SPRITE_SIZE_PX, targetCellCoverage)
+            val bitmap = renderNormalizedStampLocked(glyph, SPRITE_SIZE_PX, targetCellCoverage)
             spriteCache.put(tileId, bitmap)
             return bitmap
         }
+    }
+
+    /**
+     * Paints a pure `#FFFFFF` clean emoji stamp with the exact photo cell RGB via `SRC_IN` —
+     * guaranteeing 100% identical brightness, contrast, and hue purity to `Multicolor ♥`.
+     */
+    fun createCleanStampFilter(targetArgb: Int): ColorFilter {
+        return PorterDuffColorFilter(targetArgb, PorterDuff.Mode.SRC_IN)
     }
 
     fun createTrueColorFilter(
@@ -143,11 +154,82 @@ class EmojiAtlasProvider {
     }
 
     /**
-     * Renders a glyph at native 128px NotoColorEmoji strike size, tightly crops transparent
-     * margins, and adaptively area-scales it to match the Multicolor heart's exact lit pixel
-     * footprint (~46% ink / ~54% black gap) so white backgrounds and skin match seamlessly.
+     * Converts a raw color emoji bitmap in-place into a razor-clean `#FFFFFF` solid alpha stamp.
+     *  - Solid bodies stay 100% opaque white (zero dull gray noise, exact Multicolor brightness).
+     *  - High-contrast dark eyes/smiles/inner lines become crisp laser-cut cutouts so faces stay
+     *    instantly recognizable under the 4x loupe.
+     *  - Solid monochrome shapes (hearts, circles, stars, moons) stay 100% solid.
      */
-    private fun renderNormalizedSpriteLocked(
+    private fun convertToCleanWhiteStampInPlace(pixels: IntArray): Double {
+        val hist = IntArray(256)
+        var litCount = 0
+        for (p in pixels) {
+            val a = (p ushr 24) and 0xFF
+            if (a <= 40) continue
+            val r = (p ushr 16) and 0xFF
+            val g = (p ushr 8) and 0xFF
+            val b = p and 0xFF
+            val lum = ((r * 77 + g * 150 + b * 29) ushr 8).coerceIn(0, 255)
+            hist[lum]++
+            litCount++
+        }
+        if (litCount == 0) return 0.0
+
+        val p75Target = (litCount * 0.75f).toInt().coerceAtLeast(1)
+        var acc = 0
+        var p75Lum = 180
+        for (v in 0..255) {
+            acc += hist[v]
+            if (acc >= p75Target) {
+                p75Lum = v
+                break
+            }
+        }
+
+        // Solid dark shapes (🖤, ⚫, 🌑) have no bright body vs dark eyes — render completely solid.
+        val useFeatureCutout = p75Lum >= CUTOUT_MIN_BODY_LUM
+        val lowCut = p75Lum * CUTOUT_LOW_RATIO
+        val highCut = p75Lum * CUTOUT_HIGH_RATIO
+        val span = (highCut - lowCut).coerceAtLeast(1f)
+
+        var alphaSum = 0.0
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val a = (p ushr 24) and 0xFF
+            if (a == 0) {
+                pixels[i] = 0
+                continue
+            }
+            val featureAlpha = if (!useFeatureCutout) {
+                1f
+            } else {
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (r * 77 + g * 150 + b * 29) / 256f
+                when {
+                    lum >= highCut -> 1f
+                    lum <= lowCut -> FEATURE_CUTOUT_ALPHA
+                    else -> {
+                        val t = (lum - lowCut) / span
+                        val smooth = t * t * (3f - 2f * t)
+                        FEATURE_CUTOUT_ALPHA + (1f - FEATURE_CUTOUT_ALPHA) * smooth
+                    }
+                }
+            }
+            val outA = (a * featureAlpha).toInt().coerceIn(0, 255)
+            pixels[i] = (outA shl 24) or 0x00FFFFFF
+            alphaSum += outA / 255.0
+        }
+        return alphaSum
+    }
+
+    /**
+     * Renders a curated emoji at native 128px strike size, converts it into a solid `#FFFFFF`
+     * clean stamp (preserving crisp eye/smile cutouts), and adaptively scales it so its total
+     * lit alpha matches the Multicolor heart baseline (~46% ink / ~54% crisp black gap).
+     */
+    private fun renderNormalizedStampLocked(
         glyph: String,
         sizePx: Int,
         heartCoverage: Float
@@ -162,13 +244,16 @@ class EmojiAtlasProvider {
         drawCenteredGlyph(rawCanvas, glyph, 0f, 0f, sizePx.toFloat(), paint)
         raw.getPixels(px, 0, sizePx, 0, 0, sizePx, sizePx)
 
+        val stampedAlphaSum = convertToCleanWhiteStampInPlace(px)
+        raw.setPixels(px, 0, sizePx, 0, 0, sizePx, sizePx)
+
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val outCanvas = Canvas(out)
-        val rawAlphaSum = findTightAlphaBoundsAndSum(px, sizePx, sizePx, scratchSrcRect)
-        if (rawAlphaSum > 0.5) {
+        val foundBounds = findTightAlphaBounds(px, sizePx, sizePx, scratchSrcRect)
+        if (foundBounds && stampedAlphaSum > 0.5) {
             computeAreaNormalizedFitRect(
                 src = scratchSrcRect,
-                rawAlphaSum = rawAlphaSum,
+                stampedAlphaSum = stampedAlphaSum,
                 canvasSize = sizePx.toFloat(),
                 targetCoverage = heartCoverage,
                 outDst = scratchDstRect
@@ -180,51 +265,42 @@ class EmojiAtlasProvider {
         return out
     }
 
-    private fun findTightAlphaBoundsAndSum(
+    private fun findTightAlphaBounds(
         pixels: IntArray,
         width: Int,
         height: Int,
         outRect: Rect
-    ): Double {
+    ): Boolean {
         var minX = width
         var minY = height
         var maxX = -1
         var maxY = -1
-        var alphaSum = 0.0
         for (y in 0 until height) {
             val rowOff = y * width
             for (x in 0 until width) {
-                val a = (pixels[rowOff + x] ushr 24) and 0xFF
-                if (a > 12) {
+                if (((pixels[rowOff + x] ushr 24) and 0xFF) > 12) {
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
                     if (y < minY) minY = y
                     if (y > maxY) maxY = y
                 }
-                if (a > 0) {
-                    alphaSum += a / 255.0
-                }
             }
         }
-        if (maxX < minX || maxY < minY) return 0.0
+        if (maxX < minX || maxY < minY) return false
         outRect.set(minX, minY, maxX + 1, maxY + 1)
-        return alphaSum
+        return true
     }
 
-    /**
-     * Detects rigid full-corner rectangular glyphs (solid boxes, cards, frames, walls)
-     * that create a harsh graph-paper checkerboard across bright backgrounds.
-     */
     private fun isBoxyRectangle(
         pixels: IntArray,
         width: Int,
         bounds: Rect,
-        rawAlphaSum: Double
+        alphaSum: Double
     ): Boolean {
         val cw = bounds.width()
         val ch = bounds.height()
         if (cw < 6 || ch < 6) return false
-        val cropFill = rawAlphaSum / (cw * ch).toDouble()
+        val cropFill = alphaSum / (cw * ch).toDouble()
         if (cropFill < BOX_MIN_OVERALL_FILL) return false
 
         val zoneW = max(1, (cw * CORNER_ZONE_FRACTION).toInt())
@@ -259,13 +335,9 @@ class EmojiAtlasProvider {
         return sum / count
     }
 
-    /**
-     * Scales each emoji uniformly so its visible alpha area matches the Multicolor heart baseline,
-     * clamped inside `[MIN_GLYPH_SPAN, MAX_GLYPH_SPAN]` so every tile keeps crisp dark spacing.
-     */
     private fun computeAreaNormalizedFitRect(
         src: Rect,
-        rawAlphaSum: Double,
+        stampedAlphaSum: Double,
         canvasSize: Float,
         targetCoverage: Float,
         outDst: RectF
@@ -275,7 +347,7 @@ class EmojiAtlasProvider {
         val maxSide = max(sw, sh)
 
         val targetAreaPx = targetCoverage * canvasSize * canvasSize
-        val scaleByArea = sqrt(targetAreaPx / rawAlphaSum.coerceAtLeast(1.0)).toFloat()
+        val scaleByArea = sqrt(targetAreaPx / stampedAlphaSum.coerceAtLeast(1.0)).toFloat()
 
         val minScale = (canvasSize * MIN_GLYPH_SPAN) / maxSide
         val maxScale = (canvasSize * MAX_GLYPH_SPAN) / maxSide
@@ -289,7 +361,7 @@ class EmojiAtlasProvider {
     }
 
     private fun buildCatalog(heartCoverage: Float): List<EmojiTile> {
-        val glyphs = EmojiPalette.glyphs
+        val glyphs = EmojiPalette.cleanPortraitGlyphs
         val result = ArrayList<EmojiTile>(glyphs.size)
 
         val rawBitmap = Bitmap.createBitmap(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, Bitmap.Config.ARGB_8888)
@@ -305,12 +377,7 @@ class EmojiAtlasProvider {
         val half = SAMPLE_SIZE_PX / 2
         val quadPixels = (half * half).toDouble()
         val totalPixels = pixels.size.toDouble()
-
-        val rQuad = DoubleArray(4)
-        val gQuad = DoubleArray(4)
-        val bQuad = DoubleArray(4)
         val aQuad = DoubleArray(4)
-        val tmpLab = FloatArray(3)
 
         var nextId = 0
         for (glyph in glyphs) {
@@ -322,21 +389,22 @@ class EmojiAtlasProvider {
             drawCenteredGlyph(rawCanvas, glyph, 0f, 0f, SAMPLE_SIZE_PX.toFloat(), samplePaint)
             rawBitmap.getPixels(pixels, 0, SAMPLE_SIZE_PX, 0, 0, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
 
-            val rawAlphaSum = findTightAlphaBoundsAndSum(pixels, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, boundsRect)
-            if (rawAlphaSum <= 0.5) continue
+            val stampedAlphaSum = convertToCleanWhiteStampInPlace(pixels)
+            if (stampedAlphaSum <= 0.5) continue
+            if (!findTightAlphaBounds(pixels, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, boundsRect)) continue
 
-            // Filter out ultra-thin/elongated stick glyphs and rigid rectangular wall blocks.
             val cropW = boundsRect.width().toFloat()
             val cropH = boundsRect.height().toFloat()
             val aspectFill = min(cropW, cropH) / max(cropW, cropH)
             if (aspectFill < MIN_ASPECT_FILL) continue
-            val rawCropFill = (rawAlphaSum / (cropW * cropH).toDouble()).toFloat()
-            if (rawCropFill < MIN_RAW_CROP_FILL) continue
-            if (isBoxyRectangle(pixels, SAMPLE_SIZE_PX, boundsRect, rawAlphaSum)) continue
+            val cropFill = (stampedAlphaSum / (cropW * cropH).toDouble()).toFloat()
+            if (cropFill < MIN_RAW_CROP_FILL) continue
+            if (isBoxyRectangle(pixels, SAMPLE_SIZE_PX, boundsRect, stampedAlphaSum)) continue
 
+            rawBitmap.setPixels(pixels, 0, SAMPLE_SIZE_PX, 0, 0, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
             computeAreaNormalizedFitRect(
                 src = boundsRect,
-                rawAlphaSum = rawAlphaSum,
+                stampedAlphaSum = stampedAlphaSum,
                 canvasSize = SAMPLE_SIZE_PX.toFloat(),
                 targetCoverage = heartCoverage,
                 outDst = dstRect
@@ -345,109 +413,32 @@ class EmojiAtlasProvider {
             normCanvas.drawBitmap(rawBitmap, boundsRect, dstRect, filterPaint)
             normBitmap.getPixels(pixels, 0, SAMPLE_SIZE_PX, 0, 0, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
 
-            rQuad.fill(0.0)
-            gQuad.fill(0.0)
-            bQuad.fill(0.0)
             aQuad.fill(0.0)
             var alphaSum = 0.0
-            var rTotal = 0.0
-            var gTotal = 0.0
-            var bTotal = 0.0
-            var maxLum = 0f
-
             for (y in 0 until SAMPLE_SIZE_PX) {
                 val qRow = if (y < half) 0 else 2
                 val rowOff = y * SAMPLE_SIZE_PX
                 for (x in 0 until SAMPLE_SIZE_PX) {
-                    val pixel = pixels[rowOff + x]
-                    val a = (pixel ushr 24) and 0xFF
+                    val a = (pixels[rowOff + x] ushr 24) and 0xFF
                     if (a == 0) continue
                     val af = a / 255.0
                     alphaSum += af
-                    val ri = (pixel ushr 16) and 0xFF
-                    val gi = (pixel ushr 8) and 0xFF
-                    val bi = pixel and 0xFF
-                    val r = ri * af
-                    val g = gi * af
-                    val b = bi * af
-                    rTotal += r
-                    gTotal += g
-                    bTotal += b
-                    if (a > 24) {
-                        val lum = 0.2126f * ri + 0.7152f * gi + 0.0722f * bi
-                        if (lum > maxLum) maxLum = lum
-                    }
                     val qIdx = qRow + if (x < half) 0 else 1
-                    rQuad[qIdx] += r
-                    gQuad[qIdx] += g
-                    bQuad[qIdx] += b
                     aQuad[qIdx] += af
                 }
             }
 
             val coverage = (alphaSum / totalPixels).toFloat()
-            if (coverage < MIN_NORMALIZED_COVERAGE || alphaSum <= 0.001) continue
+            if (coverage < MIN_NORMALIZED_COVERAGE) continue
 
-            // Robust body color: ignore very dark internal outlines/eyes/mouths so they don't
-            // artificially depress fgLum and over-brighten the emoji's face/body.
-            val darkFloor = if (maxLum > 42f) max(22f, maxLum * 0.25f) else 0f
-            var bodyAlpha = 0.0
-            var bodyR = 0.0
-            var bodyG = 0.0
-            var bodyB = 0.0
-            if (darkFloor > 0f) {
-                for (pixel in pixels) {
-                    val a = (pixel ushr 24) and 0xFF
-                    if (a <= 16) continue
-                    val ri = (pixel ushr 16) and 0xFF
-                    val gi = (pixel ushr 8) and 0xFF
-                    val bi = pixel and 0xFF
-                    val lum = 0.2126f * ri + 0.7152f * gi + 0.0722f * bi
-                    if (lum < darkFloor) continue
-                    val af = a / 255.0
-                    bodyAlpha += af
-                    bodyR += ri * af
-                    bodyG += gi * af
-                    bodyB += bi * af
-                }
-            }
-
-            val fgR: Int
-            val fgG: Int
-            val fgB: Int
-            if (bodyAlpha > alphaSum * 0.25) {
-                fgR = (bodyR / bodyAlpha).toInt().coerceIn(1, 255)
-                fgG = (bodyG / bodyAlpha).toInt().coerceIn(1, 255)
-                fgB = (bodyB / bodyAlpha).toInt().coerceIn(1, 255)
-            } else {
-                fgR = (rTotal / alphaSum).toInt().coerceIn(1, 255)
-                fgG = (gTotal / alphaSum).toInt().coerceIn(1, 255)
-                fgB = (bTotal / alphaSum).toInt().coerceIn(1, 255)
-            }
-
-            val fgLum = 0.2126f * fgR + 0.7152f * fgG + 0.0722f * fgB
-            if (fgLum < MIN_FG_LUMINANCE) continue
-
+            // Silhouette-only Lab fingerprint (neutral white stamp so edges match photo luminance).
             val quadLab = FloatArray(EmojiMatcher.FLOATS_PER_TILE)
             for (q in 0..3) {
-                val qa = aQuad[q]
-                val qCov = (qa / quadPixels).coerceIn(0.0, 1.0)
-                val qR: Int
-                val qG: Int
-                val qB: Int
-                if (qa > 0.5) {
-                    val weight = if (qCov < 0.22) qCov / 0.22 * 0.75 else (0.70 + 0.30 * qCov)
-                    qR = ((rQuad[q] / qa) * weight).toInt().coerceIn(0, 255)
-                    qG = ((gQuad[q] / qa) * weight).toInt().coerceIn(0, 255)
-                    qB = ((bQuad[q] / qa) * weight).toInt().coerceIn(0, 255)
-                } else {
-                    qR = 0; qG = 0; qB = 0
-                }
-                ColorSpace.rgbToLab(qR, qG, qB, tmpLab)
+                val qCov = (aQuad[q] / quadPixels).coerceIn(0.0, 1.0).toFloat()
                 val base = q * 3
-                quadLab[base] = tmpLab[0]
-                quadLab[base + 1] = tmpLab[1]
-                quadLab[base + 2] = tmpLab[2]
+                quadLab[base] = qCov * 100f
+                quadLab[base + 1] = 0f
+                quadLab[base + 2] = 0f
             }
 
             result.add(
@@ -455,9 +446,9 @@ class EmojiAtlasProvider {
                     id = nextId++,
                     glyph = glyph,
                     quadLab = quadLab,
-                    fgR = fgR,
-                    fgG = fgG,
-                    fgB = fgB,
+                    fgR = 255,
+                    fgG = 255,
+                    fgB = 255,
                     coverage = coverage
                 )
             )
@@ -487,12 +478,15 @@ class EmojiAtlasProvider {
         private const val SAMPLE_SIZE_PX = 48
         const val SPRITE_SIZE_PX = 128
         private const val DEFAULT_HEART_COVERAGE = 0.46f
-        private const val MIN_GLYPH_SPAN = 0.56f
-        private const val MAX_GLYPH_SPAN = 0.80f
-        private const val MIN_ASPECT_FILL = 0.50f
-        private const val MIN_RAW_CROP_FILL = 0.34f
+        private const val CUTOUT_MIN_BODY_LUM = 58
+        private const val CUTOUT_LOW_RATIO = 0.34f
+        private const val CUTOUT_HIGH_RATIO = 0.58f
+        private const val FEATURE_CUTOUT_ALPHA = 0.08f
+        private const val MIN_GLYPH_SPAN = 0.58f
+        private const val MAX_GLYPH_SPAN = 0.82f
+        private const val MIN_ASPECT_FILL = 0.54f
+        private const val MIN_RAW_CROP_FILL = 0.36f
         private const val MIN_NORMALIZED_COVERAGE = 0.24f
-        private const val MIN_FG_LUMINANCE = 18f
         private const val CORNER_ZONE_FRACTION = 0.20f
         private const val BOX_MIN_OVERALL_FILL = 0.84
         private const val BOX_CORNER_ALPHA_MIN = 0.72

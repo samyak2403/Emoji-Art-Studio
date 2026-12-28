@@ -309,10 +309,8 @@ class EmojiMosaicEngine(
             MosaicMode.EMOJIS -> {
                 val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
                 val dst = RectF()
-                val matrixScratch = FloatArray(20)
-                var lastTid = -1
                 var lastColor = 0
-                var lastFilter: android.graphics.ColorMatrixColorFilter? = null
+                var hasFilter = false
                 for (y in 0 until rows) {
                     currentCoroutineContext().ensureActive()
                     val rowOffset = y * cols
@@ -329,11 +327,10 @@ class EmojiMosaicEngine(
                         val b = color and 0xFF
                         if (r + g + b < 4) continue
                         val sprite = atlasProvider.getSprite(tid) ?: continue
-                        if (tid != lastTid || color != lastColor) {
-                            lastTid = tid
+                        if (!hasFilter || color != lastColor) {
                             lastColor = color
-                            lastFilter = atlasProvider.createTrueColorFilter(tid, color, matrixScratch)
-                            paint.colorFilter = lastFilter
+                            hasFilter = true
+                            paint.colorFilter = atlasProvider.createCleanStampFilter(color)
                         }
                         dst.set(x * cellF, top, (x + 1) * cellF, bottom)
                         canvas.drawBitmap(sprite, null, dst, paint)
