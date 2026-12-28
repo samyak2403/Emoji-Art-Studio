@@ -23,6 +23,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Photo from emoji"
+rootProject.name = "Emoji Art Studio"
 include(":app")
  

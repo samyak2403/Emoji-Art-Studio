@@ -4,13 +4,13 @@ plugins {
 }
 
 android {
-    namespace = "com.samyak.photofromemoji"
+    namespace = "com.samyak.emojiartstudio"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.samyak.photofromemoji"
+        applicationId = "com.samyak.emojiartstudio"
         minSdk = 24
         targetSdk = 37
         versionCode = 1
@@ -19,19 +19,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    signingConfigs {
-//        create("debugConfig") {
-//            storeFile = file("${rootDir}/debug.keystore")
-//            storePassword = "android"
-//            keyAlias = "androiddebugkey"
-//            keyPassword = "android"
-//        }
-    }
-
     buildTypes {
-//        debug {
-//            signingConfig = signingConfigs.getByName("debugConfig")
-//        }
         release {
             optimization {
                 enable = true
@@ -46,6 +34,12 @@ android {
     buildFeatures {
         compose = true
     }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
 }
 
 dependencies {
@@ -59,9 +53,11 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+
     implementation(libs.jemoji)
     implementation(libs.ucrop)
     implementation(libs.mlkit.face.detection)
+    
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
