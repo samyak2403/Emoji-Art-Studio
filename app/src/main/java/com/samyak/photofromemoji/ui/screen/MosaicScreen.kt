@@ -8,9 +8,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -39,7 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,7 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -65,8 +66,11 @@ import androidx.compose.ui.unit.dp
 import com.samyak.photofromemoji.R
 import com.samyak.photofromemoji.model.MosaicMode
 import com.samyak.photofromemoji.model.MosaicUiState
+import com.samyak.photofromemoji.model.ProcessingParticles
 import com.samyak.photofromemoji.ui.components.AppIcons
 import com.samyak.photofromemoji.ui.components.MosaicCanvasViewer
+import com.samyak.photofromemoji.ui.components.ProcessingAssemblyOverlay
+import com.samyak.photofromemoji.ui.components.ProcessingLockInParticlesOverlay
 import com.samyak.photofromemoji.ui.state.MosaicEvent
 import com.samyak.photofromemoji.ui.state.MosaicViewModel
 import com.samyak.photofromemoji.ui.theme.AccentGold
@@ -91,6 +95,40 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
 
     var showCompareOriginal by remember { mutableStateOf(false) }
     var toastState by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var lastParticles by remember { mutableStateOf<ProcessingParticles?>(null) }
+    val lockInReveal = remember { Animatable(1f) }
+
+    LaunchedEffect(uiState) {
+        when (val state = uiState) {
+            is MosaicUiState.Generating -> {
+                if (state.previewParticles != null) {
+                    lastParticles = state.previewParticles
+                }
+                if (lockInReveal.value != 0f) {
+                    lockInReveal.snapTo(0f)
+                }
+            }
+            is MosaicUiState.Ready -> {
+                if (lastParticles != null && lockInReveal.value < 1f) {
+                    lockInReveal.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                    )
+                    lastParticles = null
+                } else if (lockInReveal.value < 1f) {
+                    lockInReveal.snapTo(1f)
+                }
+            }
+            MosaicUiState.Empty -> {
+                lastParticles = null
+                lockInReveal.snapTo(1f)
+            }
+            is MosaicUiState.Error -> {
+                lastParticles = null
+                lockInReveal.snapTo(1f)
+            }
+        }
+    }
 
     val shareTitle = stringResource(R.string.share_title)
     val cropTitle = stringResource(R.string.crop_title)
@@ -199,17 +237,21 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
 
                 "generating" -> {
                     val gen = uiState as? MosaicUiState.Generating
-                    GeneratingOverlay(
-                        progress = gen?.progress ?: 0.1f,
-                        statusLabel = gen?.statusLabel ?: stringResource(R.string.status_preparing)
+                    ProcessingAssemblyOverlay(
+                        progress = gen?.progress ?: 0.05f,
+                        statusLabel = gen?.statusLabel ?: stringResource(R.string.status_preparing),
+                        particles = gen?.previewParticles ?: lastParticles
                     )
                 }
 
                 "canvas" -> {
                     val ready = uiState as? MosaicUiState.Ready
                     if (ready != null) {
-                        // Full-bleed Google Photos style viewer:
-                        //  - Edge-to-edge mosaic underneath
+                        val reveal = lockInReveal.value
+                        val chromeAlpha = ((reveal - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                        val revealScale = 0.965f + 0.035f * reveal
+                        // Full-bleed Google Photos style viewer with seamless lock-in reveal:
+                        //  - Edge-to-edge mosaic pops gently in beneath locking particles
                         //  - Translucent gradient Top Toolbar (Back + Style switch + New photo)
                         //  - Flat full-width 4-column Bottom Action Bar (Share · Loupe · Compare · Save)
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -218,8 +260,21 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
                                 sourceBitmap = ready.sourceBitmap,
                                 atlasProvider = viewModel.atlasProvider,
                                 isLoupeEnabled = ready.isLoupeEnabled,
-                                showOriginalCompare = showCompareOriginal
+                                showOriginalCompare = showCompareOriginal,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = revealScale
+                                    scaleY = revealScale
+                                    alpha = reveal.coerceIn(0f, 1f)
+                                }
                             )
+
+                            val lockParticles = lastParticles
+                            if (lockParticles != null && reveal < 0.99f) {
+                                ProcessingLockInParticlesOverlay(
+                                    particles = lockParticles,
+                                    revealProgress = reveal
+                                )
+                            }
 
                             MosaicTopOverlayBar(
                                 activeMode = ready.result.mode,
@@ -235,7 +290,9 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
                                     HapticUtil.tick(view)
                                     launchPicker()
                                 },
-                                modifier = Modifier.align(Alignment.TopCenter)
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .graphicsLayer { alpha = chromeAlpha }
                             )
 
                             MosaicBottomActionBar(
@@ -258,7 +315,9 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
                                     HapticUtil.tick(view)
                                     viewModel.saveHdToGallery()
                                 },
-                                modifier = Modifier.align(Alignment.BottomCenter)
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .graphicsLayer { alpha = chromeAlpha }
                             )
                         }
                     }
@@ -546,51 +605,6 @@ private fun BottomBarItem(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = tint
-        )
-    }
-}
-
-@Composable
-private fun GeneratingOverlay(
-    progress: Float,
-    statusLabel: String
-) {
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0.05f, 1f),
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "genProgress"
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(
-            text = "✨",
-            style = MaterialTheme.typography.displaySmall
-        )
-        Spacer(modifier = Modifier.height(18.dp))
-        Text(
-            text = statusLabel,
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.White
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        LinearProgressIndicator(
-            progress = { animatedProgress },
-            modifier = Modifier
-                .fillMaxWidth(0.75f)
-                .height(4.dp)
-                .clip(RoundedCornerShape(999.dp)),
-            color = AccentGold,
-            trackColor = Color.White.copy(alpha = 0.14f),
-            strokeCap = StrokeCap.Round
         )
     }
 }

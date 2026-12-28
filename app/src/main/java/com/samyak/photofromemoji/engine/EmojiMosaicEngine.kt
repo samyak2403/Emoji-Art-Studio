@@ -9,6 +9,7 @@ import android.graphics.RectF
 import com.samyak.photofromemoji.model.BannerAsset
 import com.samyak.photofromemoji.model.MosaicMode
 import com.samyak.photofromemoji.model.MosaicResult
+import com.samyak.photofromemoji.model.ProcessingParticles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -349,6 +350,115 @@ class EmojiMosaicEngine(
         )
     }
 
+    /**
+     * Rapidly extracts ~1,400 floating heart particles directly from the user's newly cropped
+     * photo so the processing screen animates their exact portrait assembling in real time.
+     */
+    suspend fun extractProcessingParticles(
+        source: Bitmap,
+        targetCount: Int = PROCESSING_PARTICLE_TARGET
+    ): ProcessingParticles = withContext(Dispatchers.Default) {
+        val safeW = source.width.coerceAtLeast(1)
+        val safeH = source.height.coerceAtLeast(1)
+        val aspect = safeH.toFloat() / safeW.toFloat()
+        val idealCols = sqrt((targetCount * 1.15f) / aspect.coerceAtLeast(0.25f)).toInt()
+        val cols = idealCols.coerceIn(28, 60)
+        val rows = (cols * aspect).toInt().coerceIn(24, 72)
+
+        val sampled = Bitmap.createScaledBitmap(source, cols, rows, true)
+        val pixels = IntArray(cols * rows)
+        sampled.getPixels(pixels, 0, cols, 0, 0, cols, rows)
+        if (sampled != source && !sampled.isRecycled) sampled.recycle()
+
+        val alphaMask = IntArray(pixels.size) { i -> (pixels[i] ushr 24) and 0xFF }
+        EmojiMatcher.autoEnhanceArgbPixels(pixels, cols, rows)
+
+        val visibleColors = IntArray(pixels.size)
+        var visibleCount = 0
+        for (i in pixels.indices) {
+            val a = alphaMask[i]
+            if (a < 18) continue
+            val c = pixels[i]
+            val r = (((c ushr 16) and 0xFF) * a) / 255
+            val g = (((c ushr 8) and 0xFF) * a) / 255
+            val b = ((c and 0xFF) * a) / 255
+            if (r + g + b < 14) continue
+            visibleColors[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            visibleCount++
+        }
+
+        val stride = if (visibleCount > targetCount) visibleCount.toDouble() / targetCount.toDouble() else 1.0
+        val capacity = min(visibleCount, targetCount + 32).coerceAtLeast(0)
+
+        val normX = FloatArray(capacity)
+        val normY = FloatArray(capacity)
+        val colors = IntArray(capacity)
+        val startOX = FloatArray(capacity)
+        val startOY = FloatArray(capacity)
+        val arcX = FloatArray(capacity)
+        val arcY = FloatArray(capacity)
+        val delays = FloatArray(capacity)
+        val scales = FloatArray(capacity)
+
+        var seen = 0
+        var nextPick = 0.0
+        var out = 0
+        val colsF = cols.toFloat().coerceAtLeast(1f)
+        val rowsF = rows.toFloat().coerceAtLeast(1f)
+
+        for (y in 0 until rows) {
+            val rowOff = y * cols
+            for (x in 0 until cols) {
+                val col = visibleColors[rowOff + x]
+                if (col == 0) continue
+                if (seen >= nextPick && out < capacity) {
+                    val tx = (x + 0.5f) / colsF
+                    val ty = (y + 0.5f) / rowsF
+                    normX[out] = tx
+                    normY[out] = ty
+                    colors[out] = col
+
+                    var h = (x * 73856093) xor (y * 19349663) xor (out * 83492791)
+                    h = h xor (h ushr 16)
+                    val angle = ((h and 0xFFFF) / 65535.0) * PI * 2.0
+                    val dist = 0.45f + (((h ushr 16) and 0xFF) / 255f) * 0.65f
+                    startOX[out] = cos(angle).toFloat() * dist
+                    startOY[out] = sin(angle).toFloat() * dist
+
+                    val perpSign = if ((h and 1) == 0) 1f else -1f
+                    val curveMag = (0.07f + (((h ushr 8) and 0xFF) / 255f) * 0.14f) * perpSign
+                    arcX[out] = -sin(angle).toFloat() * curveMag
+                    arcY[out] = cos(angle).toFloat() * curveMag
+
+                    val radial = sqrt((tx - 0.5f) * (tx - 0.5f) + (ty - 0.5f) * (ty - 0.5f))
+                    val jitter = (((h ushr 24) and 0xFF) / 255f) * 0.24f
+                    val edgeLead = (1f - (radial * 1.4f).coerceIn(0f, 1f)) * 0.16f
+                    delays[out] = (edgeLead + jitter).coerceIn(0f, 0.38f)
+
+                    scales[out] = 1.45f + (((h ushr 4) and 0xFF) / 255f) * 1.65f
+                    out++
+                    nextPick += stride
+                }
+                seen++
+            }
+        }
+
+        ProcessingParticles(
+            aspectRatio = safeW.toFloat() / safeH.toFloat(),
+            cols = cols,
+            rows = rows,
+            targetNormX = normX.copyOf(out),
+            targetNormY = normY.copyOf(out),
+            colors = colors.copyOf(out),
+            startOffsetX = startOX.copyOf(out),
+            startOffsetY = startOY.copyOf(out),
+            arcCurveX = arcX.copyOf(out),
+            arcCurveY = arcY.copyOf(out),
+            delays = delays.copyOf(out),
+            scales = scales.copyOf(out)
+        )
+    }
+
     private fun trimTransparentBounds(source: Bitmap): Bitmap {
         val w = source.width
         val h = source.height
@@ -531,5 +641,6 @@ class EmojiMosaicEngine(
         private const val MAX_EXPORT_CELL_PX = 72
         private const val BANNER_PARTICLE_TARGET = 1800
         private const val BANNER_SHIMMER_COUNT = 140
+        private const val PROCESSING_PARTICLE_TARGET = 1400
     }
 }

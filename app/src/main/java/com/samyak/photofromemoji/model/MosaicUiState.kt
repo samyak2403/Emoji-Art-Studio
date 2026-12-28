@@ -9,6 +9,7 @@ sealed interface MosaicUiState {
         val progress: Float,
         val statusLabel: String,
         val sourceBitmap: Bitmap? = null,
+        val previewParticles: ProcessingParticles? = null,
         val previousResult: MosaicResult? = null
     ) : MosaicUiState
 

@@ -88,7 +88,8 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.value = MosaicUiState.Generating(
                 progress = 0.05f,
                 statusLabel = "Loading cropped photo…",
-                sourceBitmap = currentSourceBitmap,
+                sourceBitmap = null,
+                previewParticles = null,
                 previousResult = null
             )
 
@@ -251,10 +252,12 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun runGeneration(source: Bitmap) {
+        val particles = runCatching { engine.extractProcessingParticles(source) }.getOrNull()
         _uiState.value = MosaicUiState.Generating(
-            progress = 0.08f,
+            progress = 0.10f,
             statusLabel = "Preparing palette…",
             sourceBitmap = source,
+            previewParticles = particles,
             previousResult = null
         )
 
@@ -264,6 +267,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
                     progress = progress,
                     statusLabel = label,
                     sourceBitmap = source,
+                    previewParticles = particles,
                     previousResult = null
                 )
             }
