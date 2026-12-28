@@ -1,0 +1,5 @@
+{
+  "name": "Photo from Emoji",
+  "description": "Transform photos into emoji mosaic portraits processed locally on your device.",
+  "requestFramePermissions": []
+}

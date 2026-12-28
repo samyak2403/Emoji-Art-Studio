@@ -139,7 +139,7 @@ class EmojiMosaicEngine(
             backgroundColor = Color.BLACK,
             maxDimension = PREVIEW_MAX_DIMENSION,
             maxPixels = PREVIEW_MAX_PIXELS,
-            maxCellPx = 40,
+            maxCellPx = PREVIEW_MAX_CELL_PX,
             onProgress = { renderFrac ->
                 onProgress(0.72f + renderFrac * 0.26f, "Rendering portrait…")
             }
@@ -260,7 +260,7 @@ class EmojiMosaicEngine(
                 backgroundColor = result.backgroundColorArgb,
                 maxDimension = PREVIEW_MAX_DIMENSION,
                 maxPixels = PREVIEW_MAX_PIXELS,
-                maxCellPx = 40
+                maxCellPx = PREVIEW_MAX_CELL_PX
             )
             result.copy(
                 previewBitmap = preview,
@@ -310,12 +310,14 @@ class EmojiMosaicEngine(
                 val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
                 val dst = RectF()
                 val matrixScratch = FloatArray(20)
-                val inset = cellF * 0.03f
+                var lastTid = -1
+                var lastColor = 0
+                var lastFilter: android.graphics.ColorMatrixColorFilter? = null
                 for (y in 0 until rows) {
                     currentCoroutineContext().ensureActive()
                     val rowOffset = y * cols
-                    val top = y * cellF + inset
-                    val bottom = (y + 1) * cellF - inset
+                    val top = y * cellF
+                    val bottom = (y + 1) * cellF
                     for (x in 0 until cols) {
                         val idx = rowOffset + x
                         val tid = tileIds[idx]
@@ -327,8 +329,13 @@ class EmojiMosaicEngine(
                         val b = color and 0xFF
                         if (r + g + b < 4) continue
                         val sprite = atlasProvider.getSprite(tid) ?: continue
-                        paint.colorFilter = atlasProvider.createTrueColorFilter(tid, color, matrixScratch)
-                        dst.set(x * cellF + inset, top, (x + 1) * cellF - inset, bottom)
+                        if (tid != lastTid || color != lastColor) {
+                            lastTid = tid
+                            lastColor = color
+                            lastFilter = atlasProvider.createTrueColorFilter(tid, color, matrixScratch)
+                            paint.colorFilter = lastFilter
+                        }
+                        dst.set(x * cellF, top, (x + 1) * cellF, bottom)
                         canvas.drawBitmap(sprite, null, dst, paint)
                     }
                     if (y % 16 == 0) onProgress((y + 1).toFloat() / rows)
@@ -369,21 +376,28 @@ class EmojiMosaicEngine(
     // shortcut: steps down from 8K in-memory Bitmap on low-RAM phones, upgrade to tiled PNG streaming only if >8K is needed
     private fun allocateSafeBitmap(cols: Int, rows: Int, desiredCellPx: Int): Pair<Bitmap, Int> {
         var cell = desiredCellPx
+        var trimmedOnce = false
         while (cell >= 12) {
             try {
                 return Bitmap.createBitmap(cols * cell, rows * cell, Bitmap.Config.ARGB_8888) to cell
             } catch (_: OutOfMemoryError) {
-                cell -= 4
+                if (!trimmedOnce) {
+                    atlasProvider.trimSpriteCache()
+                    trimmedOnce = true
+                } else {
+                    cell -= 4
+                }
             }
         }
         return Bitmap.createBitmap(cols * 10, rows * 10, Bitmap.Config.ARGB_8888) to 10
     }
 
     companion object {
-        private const val PREVIEW_MAX_DIMENSION = 3200
-        private const val PREVIEW_MAX_PIXELS = 8_500_000L
+        private const val PREVIEW_MAX_DIMENSION = 3840
+        private const val PREVIEW_MAX_PIXELS = 11_000_000L
+        private const val PREVIEW_MAX_CELL_PX = 48
         private const val HD_MAX_DIMENSION = 7680
-        private const val HD_MAX_PIXELS = 36_864_000L
-        private const val MAX_EXPORT_CELL_PX = 64
+        private const val HD_MAX_PIXELS = 40_000_000L
+        private const val MAX_EXPORT_CELL_PX = 72
     }
 }

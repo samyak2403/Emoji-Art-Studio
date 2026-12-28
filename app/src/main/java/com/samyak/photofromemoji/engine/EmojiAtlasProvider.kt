@@ -6,8 +6,11 @@ import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
-import android.util.SparseArray
+import android.graphics.RectF
+import android.util.LruCache
 import com.samyak.photofromemoji.model.EmojiTile
+import kotlin.math.max
+import kotlin.math.min
 
 class EmojiAtlasProvider {
 
@@ -24,7 +27,19 @@ class EmojiAtlasProvider {
 
     private var tiles: List<EmojiTile> = emptyList()
     private var cachedPalette: CatalogPalette? = null
-    private val spriteCache = SparseArray<Bitmap>()
+
+    private val spriteCache = object : LruCache<Int, Bitmap>(MAX_SPRITE_CACHE_BYTES) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
+    }
+
+    // Reusable scratch buffers (guarded by lock) to avoid per-sprite allocations.
+    private var scratchBitmap: Bitmap? = null
+    private var scratchCanvas: Canvas? = null
+    private var scratchPaint: Paint? = null
+    private var scratchPixels: IntArray? = null
+    private val scratchSrcRect = Rect()
+    private val scratchDstRect = RectF()
+    private val scratchFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
     private fun ensureInitialized() {
         if (initialized) return
@@ -60,13 +75,11 @@ class EmojiAtlasProvider {
     fun getSprite(tileId: Int): Bitmap? {
         ensureInitialized()
         if (tileId !in tiles.indices) return null
+        spriteCache.get(tileId)?.let { return it }
         synchronized(lock) {
             spriteCache.get(tileId)?.let { return it }
             val glyph = tiles[tileId].glyph
-            val bitmap = Bitmap.createBitmap(SPRITE_SIZE_PX, SPRITE_SIZE_PX, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val paint = createEmojiPaint(SPRITE_SIZE_PX * 0.85f)
-            drawCenteredGlyph(canvas, glyph, 0f, 0f, SPRITE_SIZE_PX.toFloat(), paint)
+            val bitmap = renderNormalizedSpriteLocked(glyph, SPRITE_SIZE_PX)
             spriteCache.put(tileId, bitmap)
             return bitmap
         }
@@ -113,15 +126,99 @@ class EmojiAtlasProvider {
         canvas.drawText(glyph, cx, baseline, paint)
     }
 
+    private fun ensureScratchLocked() {
+        if (scratchBitmap == null || scratchBitmap?.isRecycled == true) {
+            val bmp = Bitmap.createBitmap(SPRITE_SIZE_PX, SPRITE_SIZE_PX, Bitmap.Config.ARGB_8888)
+            scratchBitmap = bmp
+            scratchCanvas = Canvas(bmp)
+            scratchPaint = createEmojiPaint(SPRITE_SIZE_PX * 0.86f)
+            scratchPixels = IntArray(SPRITE_SIZE_PX * SPRITE_SIZE_PX)
+        }
+    }
+
+    /**
+     * Renders a glyph at native 128px NotoColorEmoji strike size, tightly crops transparent
+     * margins, and uniformly centers it inside a balanced padded square (matching HeartRenderer's
+     * crisp rhythm so adjacent emoji tiles never collide or leave uneven black gaps).
+     */
+    private fun renderNormalizedSpriteLocked(glyph: String, sizePx: Int): Bitmap {
+        ensureScratchLocked()
+        val raw = scratchBitmap!!
+        val rawCanvas = scratchCanvas!!
+        val paint = scratchPaint!!
+        val px = scratchPixels!!
+
+        raw.eraseColor(Color.TRANSPARENT)
+        drawCenteredGlyph(rawCanvas, glyph, 0f, 0f, sizePx.toFloat(), paint)
+        raw.getPixels(px, 0, sizePx, 0, 0, sizePx, sizePx)
+
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val outCanvas = Canvas(out)
+        if (findTightAlphaBounds(px, sizePx, sizePx, scratchSrcRect)) {
+            computeCenteredFitRect(scratchSrcRect, sizePx.toFloat(), GLYPH_PAD_FRACTION, scratchDstRect)
+            outCanvas.drawBitmap(raw, scratchSrcRect, scratchDstRect, scratchFilterPaint)
+        } else {
+            outCanvas.drawBitmap(raw, 0f, 0f, scratchFilterPaint)
+        }
+        return out
+    }
+
+    private fun findTightAlphaBounds(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        outRect: Rect
+    ): Boolean {
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until height) {
+            val rowOff = y * width
+            for (x in 0 until width) {
+                if (((pixels[rowOff + x] ushr 24) and 0xFF) > 12) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return false
+        outRect.set(minX, minY, maxX + 1, maxY + 1)
+        return true
+    }
+
+    private fun computeCenteredFitRect(
+        src: Rect,
+        canvasSize: Float,
+        padFraction: Float,
+        outDst: RectF
+    ) {
+        val inner = canvasSize * (1f - padFraction * 2f)
+        val sw = src.width().coerceAtLeast(1).toFloat()
+        val sh = src.height().coerceAtLeast(1).toFloat()
+        val scale = inner / max(sw, sh)
+        val dw = sw * scale
+        val dh = sh * scale
+        val left = (canvasSize - dw) * 0.5f
+        val top = (canvasSize - dh) * 0.5f
+        outDst.set(left, top, left + dw, top + dh)
+    }
+
     private fun buildCatalog(): List<EmojiTile> {
         val glyphs = EmojiPalette.glyphs
         val result = ArrayList<EmojiTile>(glyphs.size)
 
-        val sampleBitmap = Bitmap.createBitmap(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, Bitmap.Config.ARGB_8888)
-        val sampleCanvas = Canvas(sampleBitmap)
-        val samplePaint = createEmojiPaint(SAMPLE_SIZE_PX * 0.84f)
+        val rawBitmap = Bitmap.createBitmap(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val rawCanvas = Canvas(rawBitmap)
+        val normBitmap = Bitmap.createBitmap(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val normCanvas = Canvas(normBitmap)
+        val samplePaint = createEmojiPaint(SAMPLE_SIZE_PX * 0.86f)
+        val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         val pixels = IntArray(SAMPLE_SIZE_PX * SAMPLE_SIZE_PX)
-        val rect = Rect()
+        val boundsRect = Rect()
+        val dstRect = RectF()
 
         val half = SAMPLE_SIZE_PX / 2
         val quadPixels = (half * half).toDouble()
@@ -136,12 +233,26 @@ class EmojiAtlasProvider {
         var nextId = 0
         for (glyph in glyphs) {
             if (!samplePaint.hasGlyph(glyph)) continue
-            samplePaint.getTextBounds(glyph, 0, glyph.length, rect)
-            if (rect.width() <= 0 || rect.height() <= 0) continue
+            samplePaint.getTextBounds(glyph, 0, glyph.length, boundsRect)
+            if (boundsRect.width() <= 0 || boundsRect.height() <= 0) continue
 
-            sampleBitmap.eraseColor(Color.TRANSPARENT)
-            drawCenteredGlyph(sampleCanvas, glyph, 0f, 0f, SAMPLE_SIZE_PX.toFloat(), samplePaint)
-            sampleBitmap.getPixels(pixels, 0, SAMPLE_SIZE_PX, 0, 0, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
+            rawBitmap.eraseColor(Color.TRANSPARENT)
+            drawCenteredGlyph(rawCanvas, glyph, 0f, 0f, SAMPLE_SIZE_PX.toFloat(), samplePaint)
+            rawBitmap.getPixels(pixels, 0, SAMPLE_SIZE_PX, 0, 0, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
+
+            if (!findTightAlphaBounds(pixels, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX, boundsRect)) continue
+
+            // Filter out ultra-thin/elongated stick glyphs so every tile maintains plump, uniform
+            // visual weight comparable to Multicolor hearts.
+            val cropW = boundsRect.width().toFloat()
+            val cropH = boundsRect.height().toFloat()
+            val aspectFill = min(cropW, cropH) / max(cropW, cropH)
+            if (aspectFill < MIN_ASPECT_FILL) continue
+
+            computeCenteredFitRect(boundsRect, SAMPLE_SIZE_PX.toFloat(), GLYPH_PAD_FRACTION, dstRect)
+            normBitmap.eraseColor(Color.TRANSPARENT)
+            normCanvas.drawBitmap(rawBitmap, boundsRect, dstRect, filterPaint)
+            normBitmap.getPixels(pixels, 0, SAMPLE_SIZE_PX, 0, 0, SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
 
             rQuad.fill(0.0)
             gQuad.fill(0.0)
@@ -182,8 +293,10 @@ class EmojiAtlasProvider {
             val fgG = (gTotal / alphaSum).toInt().coerceIn(1, 255)
             val fgB = (bTotal / alphaSum).toInt().coerceIn(1, 255)
 
-            // Match against foreground emoji color (with soft coverage weight) so ~55%-coverage
-            // skin-tone faces & hands aren't diluted 45% toward black into muddy dark brown.
+            // Exclude near-invisible ultra-dark glyphs so highlights never clip with extreme gain.
+            val fgLum = 0.2126f * fgR + 0.7152f * fgG + 0.0722f * fgB
+            if (fgLum < MIN_FG_LUMINANCE) continue
+
             val quadLab = FloatArray(EmojiMatcher.FLOATS_PER_TILE)
             for (q in 0..3) {
                 val qa = aQuad[q]
@@ -219,23 +332,33 @@ class EmojiAtlasProvider {
             )
         }
 
-        sampleBitmap.recycle()
+        rawBitmap.recycle()
+        normBitmap.recycle()
         return result
+    }
+
+    fun trimSpriteCache() {
+        spriteCache.evictAll()
     }
 
     fun clearCaches() {
         synchronized(lock) {
-            for (i in 0 until spriteCache.size()) {
-                val bmp = spriteCache.valueAt(i)
-                if (!bmp.isRecycled) bmp.recycle()
-            }
-            spriteCache.clear()
+            spriteCache.evictAll()
+            scratchBitmap?.let { if (!it.isRecycled) it.recycle() }
+            scratchBitmap = null
+            scratchCanvas = null
+            scratchPaint = null
+            scratchPixels = null
         }
     }
 
     companion object {
-        private const val SAMPLE_SIZE_PX = 20
-        const val SPRITE_SIZE_PX = 96
-        private const val MIN_COVERAGE = 0.25f
+        private const val SAMPLE_SIZE_PX = 48
+        const val SPRITE_SIZE_PX = 128
+        private const val GLYPH_PAD_FRACTION = 0.08f
+        private const val MIN_COVERAGE = 0.38f
+        private const val MIN_ASPECT_FILL = 0.48f
+        private const val MIN_FG_LUMINANCE = 18f
+        private const val MAX_SPRITE_CACHE_BYTES = 40 * 1024 * 1024
     }
 }

@@ -129,7 +129,6 @@ fun MagnifyingLoupe(
                 MosaicMode.EMOJIS -> {
                     val tileIds = result.tileIds
                     val colors = result.cellColors
-                    val inset = zoomedCellPx * 0.03f
                     for (row in startRow..endRow) {
                         val rowOffset = row * cols
                         val cellTop = lensCenter.y + (row - centerRow) * zoomedCellPx
@@ -143,10 +142,10 @@ fun MagnifyingLoupe(
                             val cellLeft = lensCenter.x + (col - centerCol) * zoomedCellPx
                             spritePaint.colorFilter = atlasProvider.createTrueColorFilter(tid, color, matrixScratch)
                             dstRect.set(
-                                cellLeft + inset,
-                                cellTop + inset,
-                                cellLeft + zoomedCellPx - inset,
-                                cellTop + zoomedCellPx - inset
+                                cellLeft,
+                                cellTop,
+                                cellLeft + zoomedCellPx,
+                                cellTop + zoomedCellPx
                             )
                             nativeCanvas.drawBitmap(sprite, null, dstRect, spritePaint)
                         }

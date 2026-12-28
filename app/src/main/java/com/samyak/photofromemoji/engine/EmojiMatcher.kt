@@ -6,16 +6,16 @@ import kotlin.math.sqrt
 
 object EmojiMatcher {
 
-    private const val TARGET_TOTAL_CELLS = 23_500.0
+    private const val TARGET_TOTAL_CELLS = 26_000.0
     private const val MIN_COLS = 112
-    private const val MAX_COLS = 164
+    private const val MAX_COLS = 168
     private const val MIN_ROWS = 96
-    private const val MAX_ROWS = 260
+    private const val MAX_ROWS = 272
 
     // Tight variety tolerance prevents adjacent skin tiles from jumping across mismatched shades.
     const val QUAD_VARIETY_TOLERANCE_SQ = 56f
     const val FLOATS_PER_TILE = 12
-    private const val CHROMA_WEIGHT = 1.65f
+    private const val CHROMA_WEIGHT = 0.90f
 
     fun calculateAutoGridSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
         val safeW = sourceWidth.coerceAtLeast(1)
@@ -126,11 +126,13 @@ object EmojiMatcher {
     }
 
     /**
-     * Coverage-compensated per-channel + luminance ColorMatrix (`FloatArray(20)`):
-     *  - Preserves multi-color emoji features via 72% per-channel diagonal gain (`tC / fgC`)
-     *    + 28% luminance shading instead of flattening emojis to monochrome gray
-     *  - Compensates for emoji alpha `coverage` so 50%-coverage hands/faces match the exact
-     *    perceived brightness of 85%-coverage tiles on `#000000` black (no blotchy dark skin!)
+     * Multicolor-exact luminance-sculpted ColorMatrix (`FloatArray(20)`):
+     *  - Maps every internal emoji pixel's relative luminance (`L / fgLum`) straight onto the exact
+     *    target photo RGB — matching the silky color accuracy, glowing rim lights, pure black
+     *    shadows, and smooth gradients of `Multicolor ♥` with zero off-hue rainbow artifacts while
+     *    preserving crisp internal emoji 3D shading, eyes, and contours.
+     *  - Equalizes emoji alpha `coverage` so 40%-coverage tiles match the perceived brightness of
+     *    solid 80%+ tiles on `#000000` black without blotchy dark holes.
      */
     fun computeTrueColorMatrix(
         targetArgb: Int,
@@ -145,9 +147,9 @@ object EmojiMatcher {
         val tB = (targetArgb and 0xFF).toFloat()
 
         val maxTarget = maxOf(tR, tG, tB)
-        // Softly taper coverage boost near 255 so fair skin highlights never clip harsh white.
-        val rawCovBoost = (0.78f / coverage.coerceIn(0.36f, 0.88f)).coerceIn(0.95f, 1.42f)
-        val headroom = ((255f - maxTarget * 0.75f) / 110f).coerceIn(0.15f, 1f)
+        // Softly taper coverage boost near 255 so bright highlights never clip harsh flat white.
+        val rawCovBoost = (0.78f / coverage.coerceIn(0.38f, 0.90f)).coerceIn(0.95f, 1.70f)
+        val headroom = ((255f - maxTarget * 0.78f) / 110f).coerceIn(0.15f, 1f)
         val covBoost = 1f + (rawCovBoost - 1f) * headroom
 
         val adjTR = (tR * covBoost).coerceAtMost(255f)
@@ -159,30 +161,22 @@ object EmojiMatcher {
         val safeFgB = fgB.coerceAtLeast(28).toFloat()
         val fgLum = (0.2126f * safeFgR + 0.7152f * safeFgG + 0.0722f * safeFgB).coerceAtLeast(28f)
 
-        // 72% per-channel gain preserves internal emoji color contrast; 28% luminance unifies off-hue details.
-        val diagWeight = 0.72f
-        val lumWeight = 0.28f
-
-        val dR = diagWeight * (adjTR / safeFgR)
-        val dG = diagWeight * (adjTG / safeFgG)
-        val dB = diagWeight * (adjTB / safeFgB)
-
-        val lR = lumWeight * (adjTR / fgLum)
-        val lG = lumWeight * (adjTG / fgLum)
-        val lB = lumWeight * (adjTB / fgLum)
+        val lR = adjTR / fgLum
+        val lG = adjTG / fgLum
+        val lB = adjTB / fgLum
 
         outMatrix.fill(0f)
-        outMatrix[0] = dR + lR * 0.2126f
+        outMatrix[0] = lR * 0.2126f
         outMatrix[1] = lR * 0.7152f
         outMatrix[2] = lR * 0.0722f
 
         outMatrix[5] = lG * 0.2126f
-        outMatrix[6] = dG + lG * 0.7152f
+        outMatrix[6] = lG * 0.7152f
         outMatrix[7] = lG * 0.0722f
 
         outMatrix[10] = lB * 0.2126f
         outMatrix[11] = lB * 0.7152f
-        outMatrix[12] = dB + lB * 0.0722f
+        outMatrix[12] = lB * 0.0722f
 
         outMatrix[18] = 1f
     }
@@ -223,7 +217,7 @@ object EmojiMatcher {
         var d2 = Float.MAX_VALUE
         var d3 = Float.MAX_VALUE
 
-        val lw = 1.25f
+        val lw = 1.60f
         val cw = CHROMA_WEIGHT
         var pOff = 0
         for (i in 0 until tileCount) {
@@ -272,7 +266,7 @@ object EmojiMatcher {
         }
 
         val edgeGradient = maxOf(abs(t0L - t3L), abs(t1L - t2L))
-        val tolerance = if (edgeGradient > 18f) QUAD_VARIETY_TOLERANCE_SQ * 0.30f else QUAD_VARIETY_TOLERANCE_SQ
+        val tolerance = if (edgeGradient > 18f) QUAD_VARIETY_TOLERANCE_SQ * 0.25f else QUAD_VARIETY_TOLERANCE_SQ
         val threshold = d0 + tolerance
 
         val validCandidates = when {
