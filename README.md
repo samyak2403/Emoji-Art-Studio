@@ -1,5 +1,7 @@
 # Photo from Emoji
 
+![Emoji Art Studio banner](fastlane/metadata/android/en-US/images/featureGraphic.png)
+
 Android app that turns photos into emoji and multicolor heart mosaics, processed on the device.
 
 ## What it does
