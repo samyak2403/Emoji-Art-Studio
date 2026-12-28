@@ -51,7 +51,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
 
     private var currentSourceBitmap: Bitmap? = null
     private var lastResult: MosaicResult? = null
-    private var selectedMode: MosaicMode = MosaicMode.MULTICOLOR
+    private var selectedMode: MosaicMode = MosaicMode.EMOJIS
     private var loupeEnabled: Boolean = false
 
     private var activeRenderJob: Job? = null
@@ -232,6 +232,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
         exportJob?.cancel()
         cropDetectJob?.cancel()
         loupeEnabled = false
+        selectedMode = MosaicMode.EMOJIS
         currentSourceBitmap = null
         lastResult = null
         _uiState.value = MosaicUiState.Empty
