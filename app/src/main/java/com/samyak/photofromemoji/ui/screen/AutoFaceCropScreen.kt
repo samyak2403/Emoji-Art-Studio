@@ -478,7 +478,9 @@ private fun ScaleRulerSheet(
             color = CropScaleOrange,
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
-            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            style = androidx.compose.material3.LocalTextStyle.current.copy(
+                fontFeatureSettings = "tnum"
+            )
         )
 
         Canvas(
