@@ -15,6 +15,7 @@
     <string name="compare_hint">Original</string>
     <string name="loupe_hint">Drag to inspect emojis</string>
     <string name="status_preparing">Preparing palette…</string>
+    <string name="crop_instruction_full">CROP INSTRUCTION: Image should contain only hair, face and neck.</string>
     <string name="crop_instruction_label">CROP INSTRUCTION:</string>
     <string name="crop_instruction_text">Image should contain only hair, face and neck.</string>
     <string name="crop_detecting_face">Detecting face…</string>

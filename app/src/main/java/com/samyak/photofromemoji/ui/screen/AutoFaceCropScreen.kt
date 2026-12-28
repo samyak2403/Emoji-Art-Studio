@@ -1,16 +1,21 @@
 package com.samyak.photofromemoji.ui.screen
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -27,15 +32,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,7 +61,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -72,14 +73,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsControllerCompat
 import com.samyak.photofromemoji.R
 import com.samyak.photofromemoji.ui.components.AppIcons
-import com.samyak.photofromemoji.ui.theme.AccentGold
-import com.samyak.photofromemoji.ui.theme.CharcoalSurface
-import com.samyak.photofromemoji.ui.theme.GlassBorder
-import com.samyak.photofromemoji.ui.theme.GlassChrome
+import com.samyak.photofromemoji.ui.theme.CropBottomSlate
+import com.samyak.photofromemoji.ui.theme.CropHeaderInk
+import com.samyak.photofromemoji.ui.theme.CropHeaderWhite
+import com.samyak.photofromemoji.ui.theme.CropRotateIcon
+import com.samyak.photofromemoji.ui.theme.CropScaleOrange
+import com.samyak.photofromemoji.ui.theme.CropScrim
+import com.samyak.photofromemoji.ui.theme.CropTickDark
 import com.samyak.photofromemoji.ui.theme.Obsidian
-import com.samyak.photofromemoji.ui.theme.TextSecondary
 import com.samyak.photofromemoji.util.HapticUtil
 import com.samyak.photofromemoji.util.NormalizedCropRect
 import kotlinx.coroutines.Job
@@ -89,14 +93,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 private const val MAX_CROP_ZOOM = 4.5f
-
-enum class CropAspectPreset(val label: String, val ratio: Float?) {
-    ORIGINAL("Original", null),
-    SQUARE("1:1", 1f),
-    FOUR_FIVE("4:5", 4f / 5f),
-    THREE_FOUR("3:4", 3f / 4f),
-    NINE_SIXTEEN("9:16", 9f / 16f)
-}
+private const val CROP_FRAME_ASPECT = 4f / 5f
 
 private data class CropGeometry(
     val cropW: Float,
@@ -107,17 +104,19 @@ private data class CropGeometry(
 )
 
 /**
- * Dark obsidian & gold in-app Auto-Face Crop Screen:
- *  - Top instruction bar matching the reference guidance ("Image should contain only hair, face and neck.")
- *  - Interactive pinch/drag viewport with rule-of-thirds overlay and crisp corner brackets
- *  - Live ticking Scale ruler slider (0%–100%), Aspect Ratio presets, Rotate 90°, and Auto-Frame button
+ * Exact 1:1 reference Crop Screen UI/UX:
+ *  - Solid white top bar with black close button, instruction text, and black confirm check
+ *  - Pure black crop stage with dimmed outer bleed and clean white 3×3 rule-of-thirds grid
+ *  - Rounded-top white scale ruler sheet with centered orange % readout and orange needle
+ *  - Dark slate 2-button bottom bar: Rotate icon (left) and orange Scale tab (right)
+ * On-device ML Kit face detection runs silently on open and after rotation to frame hair, face, and neck.
  */
 @Composable
 fun AutoFaceCropScreen(
     sourceBitmap: Bitmap,
     detectedFaceRect: NormalizedCropRect?,
-    isDetectingFace: Boolean,
-    faceNotFound: Boolean,
+    @Suppress("UNUSED_PARAMETER") isDetectingFace: Boolean,
+    @Suppress("UNUSED_PARAMETER") faceNotFound: Boolean,
     onRotate: () -> Unit,
     onCancel: () -> Unit,
     onConfirm: (Bitmap) -> Unit,
@@ -130,12 +129,26 @@ fun AutoFaceCropScreen(
     val scope = rememberCoroutineScope()
     val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
 
-    var selectedPreset by remember { mutableStateOf(CropAspectPreset.ORIGINAL) }
+    // Match system status-bar icons (dark over white header) and nav-bar icons (light over dark slate bar).
+    DisposableEffect(view) {
+        val window = view.context.findActivity()?.window
+        val controller = window?.let { WindowInsetsControllerCompat(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = true
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
+            if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+        }
+    }
+
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember(sourceBitmap) { mutableFloatStateOf(1f) }
     var panX by remember(sourceBitmap) { mutableFloatStateOf(0f) }
     var panY by remember(sourceBitmap) { mutableFloatStateOf(0f) }
     var autoFramedOnce by remember(sourceBitmap) { mutableStateOf(false) }
+    var showScaleRuler by remember { mutableStateOf(true) }
     var activeAnimJob by remember { mutableStateOf<Job?>(null) }
 
     val animZoom = remember { Animatable(1f) }
@@ -144,26 +157,26 @@ fun AutoFaceCropScreen(
 
     val imgW = sourceBitmap.width.toFloat().coerceAtLeast(1f)
     val imgH = sourceBitmap.height.toFloat().coerceAtLeast(1f)
-    val cropPadPx = with(density) { 18.dp.toPx() }
+    val horizontalPadPx = with(density) { 14.dp.toPx() }
+    val verticalPadPx = with(density) { 18.dp.toPx() }
 
     val hasViewport = viewportSize.width > 0 && viewportSize.height > 0
-    val geometry = remember(viewportSize, imgW, imgH, selectedPreset, cropPadPx) {
+    val geometry = remember(viewportSize, imgW, imgH, horizontalPadPx, verticalPadPx) {
         if (!hasViewport) {
             CropGeometry(0f, 0f, 0f, 0f, 1f)
         } else {
             val viewW = viewportSize.width.toFloat()
             val viewH = viewportSize.height.toFloat()
-            val availW = (viewW - cropPadPx * 2f).coerceAtLeast(1f)
-            val availH = (viewH - cropPadPx * 2f).coerceAtLeast(1f)
-            val cropAspect = (selectedPreset.ratio ?: (imgW / imgH)).coerceIn(0.3f, 3.0f)
+            val availW = (viewW - horizontalPadPx * 2f).coerceAtLeast(1f)
+            val availH = (viewH - verticalPadPx * 2f).coerceAtLeast(1f)
             val cropW: Float
             val cropH: Float
-            if (availW / availH > cropAspect) {
+            if (availW / availH > CROP_FRAME_ASPECT) {
                 cropH = availH
-                cropW = cropH * cropAspect
+                cropW = cropH * CROP_FRAME_ASPECT
             } else {
                 cropW = availW
-                cropH = cropW / cropAspect
+                cropH = cropW / CROP_FRAME_ASPECT
             }
             CropGeometry(
                 cropW = cropW,
@@ -182,31 +195,6 @@ fun AutoFaceCropScreen(
         return rawPanX.coerceIn(-maxPX, maxPX) to rawPanY.coerceIn(-maxPY, maxPY)
     }
 
-    fun animateTransformTo(targetZ: Float, targetX: Float, targetY: Float) {
-        activeAnimJob?.cancel()
-        val spec = spring<Float>(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        )
-        val startZ = zoom
-        val startX = panX
-        val startY = panY
-        activeAnimJob = scope.launch {
-            launch {
-                animZoom.snapTo(startZ)
-                animZoom.animateTo(targetZ, spec) { zoom = value }
-            }
-            launch {
-                animPanX.snapTo(startX)
-                animPanX.animateTo(targetX, spec) { panX = value }
-            }
-            launch {
-                animPanY.snapTo(startY)
-                animPanY.animateTo(targetY, spec) { panY = value }
-            }
-        }
-    }
-
     fun animateToFace(faceRect: NormalizedCropRect) {
         if (!hasViewport) return
         val fw = faceRect.width * imgW
@@ -222,7 +210,29 @@ fun AutoFaceCropScreen(
             rawPanY = -dy * geometry.baseScale * targetZ,
             z = targetZ
         )
-        animateTransformTo(targetZ, tx, ty)
+
+        activeAnimJob?.cancel()
+        val spec = spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        )
+        val startZ = zoom
+        val startX = panX
+        val startY = panY
+        activeAnimJob = scope.launch {
+            launch {
+                animZoom.snapTo(startZ)
+                animZoom.animateTo(targetZ, spec) { zoom = value }
+            }
+            launch {
+                animPanX.snapTo(startX)
+                animPanX.animateTo(tx, spec) { panX = value }
+            }
+            launch {
+                animPanY.snapTo(startY)
+                animPanY.animateTo(ty, spec) { panY = value }
+            }
+        }
     }
 
     fun performCrop(): Bitmap {
@@ -242,8 +252,8 @@ fun AutoFaceCropScreen(
         return Bitmap.createBitmap(sourceBitmap, x, y, w, h)
     }
 
-    // Automatically spring onto the detected hair/face/neck box once viewport dimensions are known.
-    LaunchedEffect(sourceBitmap, detectedFaceRect, selectedPreset, hasViewport) {
+    // Silently spring onto the detected hair, face, and neck box once viewport is laid out.
+    LaunchedEffect(sourceBitmap, detectedFaceRect, hasViewport) {
         if (!hasViewport) return@LaunchedEffect
         if (detectedFaceRect != null && !autoFramedOnce) {
             autoFramedOnce = true
@@ -256,25 +266,20 @@ fun AutoFaceCropScreen(
     }
 
     val latestClampPan by rememberUpdatedState(::clampPan)
-
-    val triggerConfirm = {
-        activeAnimJob?.cancel()
-        HapticUtil.confirm(view)
-        onConfirm(performCrop())
-    }
+    val zoomPercent = (((zoom - 1f) / (MAX_CROP_ZOOM - 1f)) * 100f).roundToInt().coerceIn(0, 100)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(Obsidian)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
-        // Top header bar: Cancel | Crop Instruction | Confirm
+        // 1. Solid white top header bar matching the reference screenshot
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .background(CropHeaderWhite)
+                .statusBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -288,55 +293,46 @@ fun AutoFaceCropScreen(
                 Icon(
                     imageVector = AppIcons.Close,
                     contentDescription = stringResource(R.string.crop_cancel),
-                    tint = Color.White,
+                    tint = CropHeaderInk,
                     modifier = Modifier.size(22.dp)
                 )
             }
 
-            Column(
+            Text(
+                text = stringResource(R.string.crop_title),
+                color = CropHeaderInk,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 6.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.crop_instruction_label),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp
-                    ),
-                    color = AccentGold,
-                    maxLines = 1
-                )
-                Text(
-                    text = stringResource(R.string.crop_instruction_text),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 16.sp
-                    ),
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                    .padding(horizontal = 10.dp)
+            )
 
             IconButton(
-                onClick = triggerConfirm,
+                onClick = {
+                    activeAnimJob?.cancel()
+                    HapticUtil.confirm(view)
+                    onConfirm(performCrop())
+                },
                 modifier = Modifier.testTag("crop_confirm_button")
             ) {
                 Icon(
                     imageVector = AppIcons.Check,
                     contentDescription = stringResource(R.string.crop_confirm),
-                    tint = AccentGold,
+                    tint = CropHeaderInk,
                     modifier = Modifier.size(24.dp)
                 )
             }
         }
 
-        // Unobstructed interactive crop viewport above the bottom control dock
+        // 2. Pure black interactive crop stage with thin white 3×3 grid (no brackets, no pills)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(Obsidian)
                 .clipToBounds()
                 .onSizeChanged { viewportSize = it }
                 .pointerInput(Unit) {
@@ -357,7 +353,7 @@ fun AutoFaceCropScreen(
 
                 Image(
                     bitmap = imageBitmap,
-                    contentDescription = stringResource(R.string.crop_instruction_text),
+                    contentDescription = stringResource(R.string.crop_instruction_full),
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier
                         .size(drawW, drawH)
@@ -369,239 +365,97 @@ fun AutoFaceCropScreen(
                         }
                 )
 
-                // Translucent outer scrim + crisp rule-of-thirds grid + white corner brackets
-                CropOverlayFrame(
+                CropGridOverlay(
                     cropRect = Rect(
                         offset = Offset(geometry.cropLeft, geometry.cropTop),
                         size = Size(geometry.cropW, geometry.cropH)
                     )
                 )
             }
+        }
 
-            // Subtle status pill (detecting / auto-framed / no face)
-            val statusText = when {
-                isDetectingFace -> stringResource(R.string.crop_detecting_face)
-                detectedFaceRect != null -> stringResource(R.string.crop_face_detected)
-                faceNotFound -> stringResource(R.string.crop_no_face_found)
-                else -> null
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = statusText != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
+        // 3. White rounded-top Scale ruler sheet sitting directly over the black viewport bottom edge
+        AnimatedVisibility(
+            visible = showScaleRuler,
+            enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+            exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+        ) {
+            ScaleRulerSheet(
+                percent = zoomPercent,
+                onPercentChange = { pct ->
+                    activeAnimJob?.cancel()
+                    val nextZoom = 1f + (pct / 100f) * (MAX_CROP_ZOOM - 1f)
+                    val (cx, cy) = clampPan(panX, panY, nextZoom)
+                    zoom = nextZoom
+                    panX = cx
+                    panY = cy
+                }
+            )
+        }
+
+        // 4. Dark slate 2-button bottom bar: Rotate (left) and Scale (right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(CropBottomSlate)
+                .navigationBarsPadding(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left: Rotate icon only (no label)
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(GlassChrome)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isDetectingFace) {
-                        CircularProgressIndicator(
-                            color = AccentGold,
-                            strokeWidth = 1.8.dp,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (detectedFaceRect != null) AccentGold else TextSecondary)
-                        )
+                    .weight(1f)
+                    .heightIn(min = 66.dp)
+                    .clickable {
+                        activeAnimJob?.cancel()
+                        HapticUtil.tick(view)
+                        onRotate()
                     }
-                    Text(
-                        text = statusText.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
-                    )
-                }
+                    .testTag("crop_rotate_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.RotateRight,
+                    contentDescription = stringResource(R.string.crop_rotate),
+                    tint = CropRotateIcon,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            // Right: Orange scale frame icon + white "Scale" label
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 66.dp)
+                    .clickable {
+                        HapticUtil.tick(view)
+                        showScaleRuler = !showScaleRuler
+                    }
+                    .testTag("crop_scale_tab_button")
+                    .padding(vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.ScaleFrame,
+                    contentDescription = stringResource(R.string.crop_scale),
+                    tint = if (showScaleRuler) CropScaleOrange else CropRotateIcon,
+                    modifier = Modifier.size(23.dp)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.crop_scale),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (showScaleRuler) Color.White else CropRotateIcon
+                )
             }
         }
-
-        // Bottom control dock sits cleanly below the viewport with zero overlap
-        CropBottomDock(
-            zoomPercent = (((zoom - 1f) / (MAX_CROP_ZOOM - 1f)) * 100f).roundToInt().coerceIn(0, 100),
-            selectedPreset = selectedPreset,
-            hasDetectedFace = detectedFaceRect != null,
-            onZoomPercentChange = { pct ->
-                activeAnimJob?.cancel()
-                val nextZoom = 1f + (pct / 100f) * (MAX_CROP_ZOOM - 1f)
-                val (cx, cy) = clampPan(panX, panY, nextZoom)
-                zoom = nextZoom
-                panX = cx
-                panY = cy
-            },
-            onSelectPreset = { preset ->
-                activeAnimJob?.cancel()
-                HapticUtil.tick(view)
-                selectedPreset = preset
-                if (detectedFaceRect != null) {
-                    autoFramedOnce = false
-                }
-            },
-            onRotate = {
-                activeAnimJob?.cancel()
-                HapticUtil.tick(view)
-                onRotate()
-            },
-            onAutoFrame = {
-                HapticUtil.tick(view)
-                if (detectedFaceRect != null) {
-                    animateToFace(detectedFaceRect)
-                } else {
-                    animateTransformTo(1f, 0f, 0f)
-                }
-            },
-            onConfirmCrop = triggerConfirm
-        )
     }
 }
 
 @Composable
-private fun CropBottomDock(
-    zoomPercent: Int,
-    selectedPreset: CropAspectPreset,
-    hasDetectedFace: Boolean,
-    onZoomPercentChange: (Float) -> Unit,
-    onSelectPreset: (CropAspectPreset) -> Unit,
-    onRotate: () -> Unit,
-    onAutoFrame: () -> Unit,
-    onConfirmCrop: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(CharcoalSurface),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        HorizontalDivider(thickness = 0.5.dp, color = GlassBorder)
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Tactile ticking Scale ruler slider styled after the reference screenshot
-        ScaleRulerBar(
-            percent = zoomPercent,
-            onPercentChange = onZoomPercentChange
-        )
-
-        // Aspect ratio preset selector strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CropAspectPreset.entries.forEach { preset ->
-                val active = preset == selectedPreset
-                Column(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectPreset(preset) }
-                        .testTag("crop_ratio_${preset.name.lowercase()}")
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = if (active) AccentGold else TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(if (active) AccentGold else Color.Transparent)
-                    )
-                }
-            }
-        }
-
-        // Bottom quick tools: Rotate | Auto-Frame | Confirm CTA
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CropToolButton(
-                icon = AppIcons.RotateRight,
-                label = stringResource(R.string.crop_rotate),
-                tint = Color.White,
-                onClick = onRotate,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("crop_rotate_button")
-            )
-            CropToolButton(
-                icon = AppIcons.AutoFrame,
-                label = stringResource(R.string.crop_auto_frame),
-                tint = if (hasDetectedFace) AccentGold else Color.White,
-                onClick = onAutoFrame,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("crop_auto_frame_button")
-            )
-            CropToolButton(
-                icon = AppIcons.Check,
-                label = stringResource(R.string.crop_confirm),
-                tint = AccentGold,
-                onClick = onConfirmCrop,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("crop_dock_confirm_button")
-            )
-        }
-    }
-}
-
-@Composable
-private fun CropToolButton(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(21.dp)
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = tint
-        )
-    }
-}
-
-@Composable
-private fun ScaleRulerBar(
+private fun ScaleRulerSheet(
     percent: Int,
     onPercentChange: (Float) -> Unit,
     modifier: Modifier = Modifier
@@ -614,31 +468,24 @@ private fun ScaleRulerBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .background(CropHeaderWhite)
+            .padding(top = 12.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.crop_scale),
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
-            Text(
-                text = "$percent%",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = AccentGold
-            )
-        }
+        Text(
+            text = "$percent%",
+            color = CropScaleOrange,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+        )
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
+                .padding(horizontal = 12.dp)
                 .testTag("crop_scale_ruler")
                 .pointerInput(Unit) {
                     var dragPercent = latestPercent.toFloat()
@@ -662,30 +509,32 @@ private fun ScaleRulerBar(
             val tickCount = 30
             val centerX = size.width * 0.5f
             val midY = size.height * 0.5f
+            val spacing = size.width / 26f
             val shiftPx = ((percent - 50f) / 100f) * size.width * 0.4f
+            val tickHalfH = 6.5.dp.toPx()
+            val tickStroke = 2.dp.toPx()
 
             for (i in -tickCount..tickCount) {
-                val x = centerX + i * (size.width / 26f) - shiftPx
+                val x = centerX + i * spacing - shiftPx
                 if (x < 0f || x > size.width) continue
                 val distFromCenter = abs(x - centerX) / (size.width * 0.5f)
-                val alpha = (1f - distFromCenter * 0.85f).coerceIn(0.15f, 0.9f)
-                val isMajor = i % 5 == 0
-                val halfH = if (isMajor) 9.dp.toPx() else 5.5.dp.toPx()
+                val alpha = (1f - distFromCenter * 0.88f).coerceIn(0.14f, 0.95f)
                 drawLine(
-                    color = Color.White.copy(alpha = alpha * if (isMajor) 0.9f else 0.55f),
-                    start = Offset(x, midY - halfH),
-                    end = Offset(x, midY + halfH),
-                    strokeWidth = if (isMajor) 1.8.dp.toPx() else 1.2.dp.toPx(),
-                    cap = StrokeCap.Round
+                    color = CropTickDark.copy(alpha = alpha),
+                    start = Offset(x, midY - tickHalfH),
+                    end = Offset(x, midY + tickHalfH),
+                    strokeWidth = tickStroke,
+                    cap = StrokeCap.Butt
                 )
             }
 
-            // Fixed gold center needle
+            // Tall thick orange vertical center needle matching the reference screenshot
+            val needleHalfH = 13.dp.toPx()
             drawLine(
-                color = AccentGold,
-                start = Offset(centerX, midY - 13.dp.toPx()),
-                end = Offset(centerX, midY + 13.dp.toPx()),
-                strokeWidth = 3.dp.toPx(),
+                color = CropScaleOrange,
+                start = Offset(centerX, midY - needleHalfH),
+                end = Offset(centerX, midY + needleHalfH),
+                strokeWidth = 3.5.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
@@ -693,56 +542,40 @@ private fun ScaleRulerBar(
 }
 
 @Composable
-private fun CropOverlayFrame(cropRect: Rect) {
+private fun CropGridOverlay(cropRect: Rect) {
     Canvas(modifier = Modifier.fillMaxSize()) {
-        // Dim everything outside the crop rectangle using an even-odd hole path.
+        // Translucent dark scrim outside the crop box using an even-odd hole path.
         val scrimPath = Path().apply {
             fillType = PathFillType.EvenOdd
             addRect(Rect(Offset.Zero, size))
             addRect(cropRect)
         }
-        drawPath(scrimPath, color = Color(0xB8000000))
+        drawPath(scrimPath, color = CropScrim)
 
-        // Crisp 1px outer crop border
+        // Thin crisp white outer rectangle border
         drawRect(
-            color = Color.White.copy(alpha = 0.72f),
+            color = Color.White.copy(alpha = 0.92f),
             topLeft = cropRect.topLeft,
             size = cropRect.size,
             style = Stroke(width = 1.dp.toPx())
         )
 
-        // Rule-of-thirds internal guide lines
+        // Clean 3×3 white rule-of-thirds grid lines (no corner brackets)
         val thirdW = cropRect.width / 3f
         val thirdH = cropRect.height / 3f
-        val gridColor = Color.White.copy(alpha = 0.34f)
-        val gridStroke = 0.8.dp.toPx()
+        val gridColor = Color.White.copy(alpha = 0.82f)
+        val gridStroke = 0.9.dp.toPx()
         for (i in 1..2) {
             val gx = cropRect.left + thirdW * i
             drawLine(gridColor, Offset(gx, cropRect.top), Offset(gx, cropRect.bottom), gridStroke)
             val gy = cropRect.top + thirdH * i
             drawLine(gridColor, Offset(cropRect.left, gy), Offset(cropRect.right, gy), gridStroke)
         }
-
-        // Bold white L-shaped corner brackets matching the reference screenshot
-        val cornerLen = 22.dp.toPx()
-        val cornerStroke = 3.5.dp.toPx()
-        val cColor = Color.White
-        val l = cropRect.left
-        val t = cropRect.top
-        val r = cropRect.right
-        val b = cropRect.bottom
-
-        // Top-left
-        drawLine(cColor, Offset(l, t), Offset(l + cornerLen, t), cornerStroke, StrokeCap.Square)
-        drawLine(cColor, Offset(l, t), Offset(l, t + cornerLen), cornerStroke, StrokeCap.Square)
-        // Top-right
-        drawLine(cColor, Offset(r, t), Offset(r - cornerLen, t), cornerStroke, StrokeCap.Square)
-        drawLine(cColor, Offset(r, t), Offset(r, t + cornerLen), cornerStroke, StrokeCap.Square)
-        // Bottom-left
-        drawLine(cColor, Offset(l, b), Offset(l + cornerLen, b), cornerStroke, StrokeCap.Square)
-        drawLine(cColor, Offset(l, b), Offset(l, b - cornerLen), cornerStroke, StrokeCap.Square)
-        // Bottom-right
-        drawLine(cColor, Offset(r, b), Offset(r - cornerLen, b), cornerStroke, StrokeCap.Square)
-        drawLine(cColor, Offset(r, b), Offset(r, b - cornerLen), cornerStroke, StrokeCap.Square)
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

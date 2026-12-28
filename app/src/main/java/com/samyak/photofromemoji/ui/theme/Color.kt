@@ -14,3 +14,12 @@ val AccentGold = Color(0xFFFFD60A)        // Warm emoji-inspired highlight accen
 val AccentGoldPressed = Color(0xFFE0BC00)
 val ErrorCoral = Color(0xFFFF453A)
 val SuccessMint = Color(0xFF30D158)
+
+// Exact reference crop screen palette
+val CropHeaderWhite = Color(0xFFFFFFFF)
+val CropHeaderInk = Color(0xFF000000)
+val CropBottomSlate = Color(0xFF1F242D)
+val CropRotateIcon = Color(0xFFD8DCE3)
+val CropScaleOrange = Color(0xFFF56A00)
+val CropTickDark = Color(0xFF23272E)
+val CropScrim = Color(0xB8000000)

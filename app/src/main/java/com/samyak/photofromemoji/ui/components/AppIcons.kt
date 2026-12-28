@@ -131,6 +131,22 @@ object AppIcons {
         }
     }
 
+    val ScaleFrame: ImageVector by lazy {
+        strokeIcon("ScaleFrame") {
+            // 4 crisp square corner brackets
+            moveTo(3.5f, 8.5f); lineTo(3.5f, 3.5f); lineTo(8.5f, 3.5f)
+            moveTo(15.5f, 3.5f); lineTo(20.5f, 3.5f); lineTo(20.5f, 8.5f)
+            moveTo(20.5f, 15.5f); lineTo(20.5f, 20.5f); lineTo(15.5f, 20.5f)
+            moveTo(8.5f, 20.5f); lineTo(3.5f, 20.5f); lineTo(3.5f, 15.5f)
+            // Inner centered square
+            moveTo(8.5f, 8.5f)
+            lineTo(15.5f, 8.5f)
+            lineTo(15.5f, 15.5f)
+            lineTo(8.5f, 15.5f)
+            close()
+        }
+    }
+
     val AutoFrame: ImageVector by lazy {
         strokeIcon("AutoFrame") {
             // 4 corner crop brackets
