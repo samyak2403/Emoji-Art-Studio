@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Photo from Emoji</string>
+    <string name="hero_subtitle">Surprise your loved ones with a unique emoji portrait — ready in seconds.</string>
+    <string name="hero_privacy">Simple &amp; private · Processed on your device</string>
+    <string name="action_choose_photo">Choose Photo</string>
+    <string name="action_back">Back</string>
+    <string name="crop_title">Crop Photo</string>
+    <string name="action_new_photo">New</string>
+    <string name="action_loupe">Loupe</string>
+    <string name="action_compare">Compare</string>
+    <string name="action_save">Save</string>
+    <string name="action_share">Share</string>
+    <string name="action_try_again">Try Again</string>
+    <string name="share_title">Share Emoji Portrait</string>
+    <string name="compare_hint">Original</string>
+    <string name="loupe_hint">Drag to inspect emojis</string>
+    <string name="status_preparing">Preparing palette…</string>
+</resources>

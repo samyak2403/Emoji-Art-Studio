@@ -1,0 +1,296 @@
+package com.samyak.photofromemoji.ui.state
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.samyak.photofromemoji.R
+import com.samyak.photofromemoji.engine.EmojiAtlasProvider
+import com.samyak.photofromemoji.engine.EmojiMosaicEngine
+import com.samyak.photofromemoji.model.MosaicMode
+import com.samyak.photofromemoji.model.MosaicResult
+import com.samyak.photofromemoji.model.MosaicUiState
+import com.samyak.photofromemoji.util.ImageLoader
+import com.samyak.photofromemoji.util.MediaExportUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+sealed interface MosaicEvent {
+    data class ShowMessage(val text: String, val isError: Boolean = false) : MosaicEvent
+    data class ShareReady(val intent: Intent) : MosaicEvent
+    data object GenerationCompleted : MosaicEvent
+}
+
+class MosaicViewModel(application: Application) : AndroidViewModel(application) {
+
+    val atlasProvider = EmojiAtlasProvider()
+    private val engine = EmojiMosaicEngine(atlasProvider)
+
+    private val _uiState = MutableStateFlow<MosaicUiState>(MosaicUiState.Empty)
+    val uiState: StateFlow<MosaicUiState> = _uiState.asStateFlow()
+
+    private val _homeBanner = MutableStateFlow<Bitmap?>(null)
+    val homeBanner: StateFlow<Bitmap?> = _homeBanner.asStateFlow()
+
+    private val _events = MutableSharedFlow<MosaicEvent>(extraBufferCapacity = 4)
+    val events: SharedFlow<MosaicEvent> = _events.asSharedFlow()
+
+    private var currentSourceBitmap: Bitmap? = null
+    private var lastResult: MosaicResult? = null
+    private var selectedMode: MosaicMode = MosaicMode.MULTICOLOR
+    private var loupeEnabled: Boolean = false
+
+    private var activeRenderJob: Job? = null
+    private var modeSwitchJob: Job? = null
+    private var exportJob: Job? = null
+
+    init {
+        loadHomeMulticolorBanner()
+    }
+
+    private fun loadHomeMulticolorBanner() {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching {
+                val res = getApplication<Application>().resources
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeResource(res, R.drawable.ic_banner, bounds)
+                var sample = 1
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSide / sample > 900) sample *= 2
+
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val raw = BitmapFactory.decodeResource(res, R.drawable.ic_banner, opts) ?: return@runCatching
+                val bannerArt = engine.generateMulticolorBanner(raw)
+                if (bannerArt != raw && !raw.isRecycled) raw.recycle()
+                _homeBanner.value = bannerArt
+            }
+        }
+    }
+
+    fun onCroppedPhotoReady(croppedUri: Uri) {
+        activeRenderJob?.cancel()
+        activeRenderJob = viewModelScope.launch {
+            _uiState.value = MosaicUiState.Generating(
+                progress = 0.05f,
+                statusLabel = "Loading cropped photo…",
+                sourceBitmap = currentSourceBitmap,
+                previousResult = null
+            )
+
+            val bitmapResult = ImageLoader.decodeScaledBitmap(getApplication(), croppedUri)
+            val source = bitmapResult.getOrElse { err ->
+                _uiState.value = MosaicUiState.Error(
+                    message = err.localizedMessage ?: "Couldn't open cropped photo.",
+                    previousResult = lastResult
+                )
+                return@launch
+            }
+
+            currentSourceBitmap = source
+            runGeneration(source = source)
+        }
+    }
+
+    fun onCropError(message: String) {
+        _events.tryEmit(MosaicEvent.ShowMessage(message, isError = true))
+    }
+
+    fun selectMode(mode: MosaicMode) {
+        if (selectedMode == mode) return
+        selectedMode = mode
+        val current = _uiState.value
+        if (current !is MosaicUiState.Ready) return
+
+        modeSwitchJob?.cancel()
+        modeSwitchJob = viewModelScope.launch {
+            val updated = engine.switchMode(current.result, mode)
+            lastResult = updated
+            val latest = _uiState.value
+            if (latest is MosaicUiState.Ready) {
+                _uiState.value = latest.copy(result = updated)
+            }
+        }
+    }
+
+    fun toggleLoupe() {
+        val current = _uiState.value
+        if (current !is MosaicUiState.Ready) return
+        loupeEnabled = !loupeEnabled
+        _uiState.value = current.copy(isLoupeEnabled = loupeEnabled)
+    }
+
+    fun returnToHome() {
+        activeRenderJob?.cancel()
+        modeSwitchJob?.cancel()
+        exportJob?.cancel()
+        loupeEnabled = false
+        currentSourceBitmap = null
+        lastResult = null
+        _uiState.value = MosaicUiState.Empty
+    }
+
+    fun saveHdToGallery() {
+        val current = _uiState.value
+        if (current !is MosaicUiState.Ready || current.isExporting) return
+
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _uiState.value = current.copy(isExporting = true)
+            try {
+                val hdBitmap = engine.renderHdExport(current.result)
+                try {
+                    val saveResult = MediaExportUtil.saveToGallery(getApplication(), hdBitmap)
+                    saveResult.fold(
+                        onSuccess = {
+                            _events.tryEmit(MosaicEvent.ShowMessage("Saved 8K Ultra HD to Pictures/PhotoFromEmoji"))
+                        },
+                        onFailure = { err ->
+                            _events.tryEmit(
+                                MosaicEvent.ShowMessage(
+                                    err.localizedMessage ?: "Could not save image",
+                                    isError = true
+                                )
+                            )
+                        }
+                    )
+                } finally {
+                    if (!hdBitmap.isRecycled) hdBitmap.recycle()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _events.tryEmit(
+                    MosaicEvent.ShowMessage(
+                        t.localizedMessage ?: "Export failed",
+                        isError = true
+                    )
+                )
+            } finally {
+                val latest = _uiState.value
+                if (latest is MosaicUiState.Ready) {
+                    _uiState.value = latest.copy(isExporting = false)
+                }
+            }
+        }
+    }
+
+    fun shareHd(chooserTitle: String) {
+        val current = _uiState.value
+        if (current !is MosaicUiState.Ready || current.isExporting) return
+
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _uiState.value = current.copy(isExporting = true)
+            try {
+                val hdBitmap = engine.renderHdExport(current.result)
+                try {
+                    val shareResult = MediaExportUtil.prepareShareIntent(
+                        context = getApplication(),
+                        bitmap = hdBitmap,
+                        chooserTitle = chooserTitle
+                    )
+                    shareResult.fold(
+                        onSuccess = { intent -> _events.tryEmit(MosaicEvent.ShareReady(intent)) },
+                        onFailure = { err ->
+                            _events.tryEmit(
+                                MosaicEvent.ShowMessage(
+                                    err.localizedMessage ?: "Could not prepare share image",
+                                    isError = true
+                                )
+                            )
+                        }
+                    )
+                } finally {
+                    if (!hdBitmap.isRecycled) hdBitmap.recycle()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _events.tryEmit(
+                    MosaicEvent.ShowMessage(
+                        t.localizedMessage ?: "Share failed",
+                        isError = true
+                    )
+                )
+            } finally {
+                val latest = _uiState.value
+                if (latest is MosaicUiState.Ready) {
+                    _uiState.value = latest.copy(isExporting = false)
+                }
+            }
+        }
+    }
+
+    fun dismissError() {
+        val source = currentSourceBitmap
+        val prev = lastResult
+        if (source != null && prev != null) {
+            _uiState.value = MosaicUiState.Ready(
+                sourceBitmap = source,
+                result = prev,
+                isLoupeEnabled = loupeEnabled
+            )
+        } else {
+            _uiState.value = MosaicUiState.Empty
+        }
+    }
+
+    private suspend fun runGeneration(source: Bitmap) {
+        _uiState.value = MosaicUiState.Generating(
+            progress = 0.08f,
+            statusLabel = "Preparing palette…",
+            sourceBitmap = source,
+            previousResult = null
+        )
+
+        try {
+            val result = engine.generate(source, selectedMode) { progress, label ->
+                _uiState.value = MosaicUiState.Generating(
+                    progress = progress,
+                    statusLabel = label,
+                    sourceBitmap = source,
+                    previousResult = null
+                )
+            }
+            lastResult = result
+            _uiState.value = MosaicUiState.Ready(
+                sourceBitmap = source,
+                result = result,
+                isLoupeEnabled = loupeEnabled
+            )
+            _events.tryEmit(MosaicEvent.GenerationCompleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            _uiState.value = MosaicUiState.Error(
+                message = t.localizedMessage ?: "Generation failed. Please try another photo.",
+                previousResult = lastResult
+            )
+        }
+    }
+
+    override fun onCleared() {
+        activeRenderJob?.cancel()
+        modeSwitchJob?.cancel()
+        exportJob?.cancel()
+        currentSourceBitmap = null
+        lastResult = null
+        _homeBanner.value = null
+        atlasProvider.clearCaches()
+        super.onCleared()
+    }
+}

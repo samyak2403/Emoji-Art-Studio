@@ -1,0 +1,26 @@
+package com.samyak.photofromemoji.model
+
+import android.graphics.Bitmap
+
+sealed interface MosaicUiState {
+    data object Empty : MosaicUiState
+
+    data class Generating(
+        val progress: Float,
+        val statusLabel: String,
+        val sourceBitmap: Bitmap? = null,
+        val previousResult: MosaicResult? = null
+    ) : MosaicUiState
+
+    data class Ready(
+        val sourceBitmap: Bitmap,
+        val result: MosaicResult,
+        val isLoupeEnabled: Boolean = false,
+        val isExporting: Boolean = false
+    ) : MosaicUiState
+
+    data class Error(
+        val message: String,
+        val previousResult: MosaicResult? = null
+    ) : MosaicUiState
+}
