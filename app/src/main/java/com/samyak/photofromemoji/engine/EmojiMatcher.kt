@@ -126,13 +126,14 @@ object EmojiMatcher {
     }
 
     /**
-     * Multicolor-exact luminance-sculpted ColorMatrix (`FloatArray(20)`):
+     * Multicolor-exact hue-invariant luminance-sculpted ColorMatrix (`FloatArray(20)`):
      *  - Maps every internal emoji pixel's relative luminance (`L / fgLum`) straight onto the exact
      *    target photo RGB — matching the silky color accuracy, glowing rim lights, pure black
      *    shadows, and smooth gradients of `Multicolor ♥` with zero off-hue rainbow artifacts while
      *    preserving crisp internal emoji 3D shading, eyes, and contours.
-     *  - Equalizes emoji alpha `coverage` so 40%-coverage tiles match the perceived brightness of
-     *    solid 80%+ tiles on `#000000` black without blotchy dark holes.
+     *  - Applies only a gentle, hue-invariant exposure trim against `referenceCoverage` (capped
+     *    uniformly across R, G, and B before 255) so warm peach skin can NEVER clip red early or
+     *    shift greenish-yellow.
      */
     fun computeTrueColorMatrix(
         targetArgb: Int,
@@ -140,21 +141,23 @@ object EmojiMatcher {
         fgG: Int,
         fgB: Int,
         coverage: Float = 0.78f,
-        outMatrix: FloatArray
+        outMatrix: FloatArray,
+        referenceCoverage: Float = 0.78f
     ) {
         val tR = ((targetArgb ushr 16) and 0xFF).toFloat()
         val tG = ((targetArgb ushr 8) and 0xFF).toFloat()
         val tB = (targetArgb and 0xFF).toFloat()
 
+        val safeRefCov = referenceCoverage.coerceIn(0.25f, 0.90f)
+        val safeCov = coverage.coerceIn(0.22f, 0.95f)
+        val rawCovBoost = (safeRefCov / safeCov).coerceIn(0.84f, 1.22f)
         val maxTarget = maxOf(tR, tG, tB)
-        // Softly taper coverage boost near 255 so bright highlights never clip harsh flat white.
-        val rawCovBoost = (0.78f / coverage.coerceIn(0.38f, 0.90f)).coerceIn(0.95f, 1.70f)
-        val headroom = ((255f - maxTarget * 0.78f) / 110f).coerceIn(0.15f, 1f)
-        val covBoost = 1f + (rawCovBoost - 1f) * headroom
+        val maxAllowedBoost = if (maxTarget > 1f) (255f / maxTarget).coerceAtLeast(1f) else 1f
+        val covBoost = if (rawCovBoost > 1f) minOf(rawCovBoost, maxAllowedBoost) else rawCovBoost
 
-        val adjTR = (tR * covBoost).coerceAtMost(255f)
-        val adjTG = (tG * covBoost).coerceAtMost(255f)
-        val adjTB = (tB * covBoost).coerceAtMost(255f)
+        val adjTR = tR * covBoost
+        val adjTG = tG * covBoost
+        val adjTB = tB * covBoost
 
         val safeFgR = fgR.coerceAtLeast(28).toFloat()
         val safeFgG = fgG.coerceAtLeast(28).toFloat()

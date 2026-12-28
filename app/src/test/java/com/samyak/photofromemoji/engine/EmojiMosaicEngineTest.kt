@@ -92,4 +92,26 @@ class EmojiMosaicEngineTest {
         val darkOut = m[0] * 180f + m[1] * 140f + m[2] * 100f
         assertTrue("Deep shadow should fade near 0 (got $darkOut)", darkOut <= 4f)
     }
+
+    @Test
+    fun hueInvariantExposureNeverClipsWarmSkinIntoGreenishShift() {
+        val m = FloatArray(20)
+        // Warm golden-peach skin close to bright highlight + slightly lower coverage than reference
+        val skin = (0xFF shl 24) or (220 shl 16) or (156 shl 8) or 120
+        EmojiMatcher.computeTrueColorMatrix(
+            targetArgb = skin,
+            fgR = 140,
+            fgG = 140,
+            fgB = 140,
+            coverage = 0.36f,
+            outMatrix = m,
+            referenceCoverage = 0.46f
+        )
+        val outR = m[0] * 140f + m[1] * 140f + m[2] * 140f
+        val outG = m[5] * 140f + m[6] * 140f + m[7] * 140f
+        val outB = m[10] * 140f + m[11] * 140f + m[12] * 140f
+        assertTrue("Red must not overflow 255", outR <= 255.1f)
+        assertEquals(156f / 220f, outG / outR, 0.005f)
+        assertEquals(120f / 220f, outB / outR, 0.005f)
+    }
 }

@@ -1,15 +1,48 @@
 package com.samyak.photofromemoji.engine
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 
 /**
  * Vector Bezier heart renderer for the "Multicolor ♥" mosaic mode.
- * Produces infinitely sharp, plump, symmetrical hearts at any resolution (preview, 4x loupe, 4.8K export)
+ * Produces infinitely sharp, plump, symmetrical hearts at any resolution (preview, 4x loupe, 8K export)
  * colored with the exact pixel RGB of each photo cell.
  */
 object HeartRenderer {
+
+    @Volatile
+    private var cachedCellCoverage: Float = -1f
+
+    /**
+     * Measures the exact filled alpha fraction of a single heart cell (roughly ~0.44-0.47),
+     * letting Emojis mode match Multicolor's exact dark-gap brightness and dot rhythm.
+     */
+    fun measureCellCoverage(): Float {
+        val existing = cachedCellCoverage
+        if (existing > 0f) return existing
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(bmp)
+            val paint = createHeartPaint()
+            val path = Path()
+            drawHeart(canvas, path, paint, Color.WHITE, 0f, 0f, size.toFloat())
+            val px = IntArray(size * size)
+            bmp.getPixels(px, 0, size, 0, 0, size, size)
+            var alphaSum = 0.0
+            for (p in px) {
+                alphaSum += ((p ushr 24) and 0xFF) / 255.0
+            }
+            val cov = (alphaSum / px.size.toDouble()).toFloat().coerceIn(0.30f, 0.70f)
+            cachedCellCoverage = cov
+            cov
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
 
     fun createHeartPaint(): Paint {
         return Paint(Paint.ANTI_ALIAS_FLAG).apply {
