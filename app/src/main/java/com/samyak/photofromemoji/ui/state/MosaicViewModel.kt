@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,6 +15,7 @@ import com.samyak.photofromemoji.model.BannerAsset
 import com.samyak.photofromemoji.model.MosaicMode
 import com.samyak.photofromemoji.model.MosaicResult
 import com.samyak.photofromemoji.model.MosaicUiState
+import com.samyak.photofromemoji.util.FaceCropDetector
 import com.samyak.photofromemoji.util.ImageLoader
 import com.samyak.photofromemoji.util.MediaExportUtil
 import kotlinx.coroutines.CancellationException
@@ -55,6 +57,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
     private var activeRenderJob: Job? = null
     private var modeSwitchJob: Job? = null
     private var exportJob: Job? = null
+    private var cropDetectJob: Job? = null
 
     init {
         loadHomeMulticolorBanner()
@@ -79,6 +82,94 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
                 if (bannerAsset.bitmap != raw && !raw.isRecycled) raw.recycle()
                 _homeBannerAsset.value = bannerAsset
             }
+        }
+    }
+
+    fun onPhotoPicked(uri: Uri) {
+        activeRenderJob?.cancel()
+        cropDetectJob?.cancel()
+        val prevReady = _uiState.value as? MosaicUiState.Ready
+        cropDetectJob = viewModelScope.launch {
+            val decoded = ImageLoader.decodeScaledBitmap(getApplication(), uri, maxDimension = 2400)
+            val bitmap = decoded.getOrElse { err ->
+                _events.tryEmit(
+                    MosaicEvent.ShowMessage(
+                        err.localizedMessage ?: "Couldn't open photo.",
+                        isError = true
+                    )
+                )
+                return@launch
+            }
+            _uiState.value = MosaicUiState.Cropping(
+                sourceBitmap = bitmap,
+                detectedFaceRect = null,
+                isDetectingFace = true,
+                faceNotFound = false,
+                previousResult = prevReady?.result,
+                previousSource = prevReady?.sourceBitmap
+            )
+            detectAndApplyFaceCrop(bitmap)
+        }
+    }
+
+    fun rotateCroppingPhoto() {
+        val current = _uiState.value as? MosaicUiState.Cropping ?: return
+        cropDetectJob?.cancel()
+        cropDetectJob = viewModelScope.launch(Dispatchers.Default) {
+            val matrix = Matrix().apply { postRotate(90f) }
+            val rotated = Bitmap.createBitmap(
+                current.sourceBitmap,
+                0,
+                0,
+                current.sourceBitmap.width,
+                current.sourceBitmap.height,
+                matrix,
+                true
+            )
+            _uiState.value = current.copy(
+                sourceBitmap = rotated,
+                detectedFaceRect = null,
+                isDetectingFace = true,
+                faceNotFound = false
+            )
+            detectAndApplyFaceCrop(rotated)
+        }
+    }
+
+    private suspend fun detectAndApplyFaceCrop(bitmap: Bitmap) {
+        val faceRect = FaceCropDetector.detectHairFaceNeckRect(bitmap)
+        val latest = _uiState.value
+        if (latest is MosaicUiState.Cropping && latest.sourceBitmap === bitmap) {
+            _uiState.value = latest.copy(
+                detectedFaceRect = faceRect,
+                isDetectingFace = false,
+                faceNotFound = faceRect == null
+            )
+        }
+    }
+
+    fun onCropConfirmed(croppedBitmap: Bitmap) {
+        cropDetectJob?.cancel()
+        activeRenderJob?.cancel()
+        currentSourceBitmap = croppedBitmap
+        activeRenderJob = viewModelScope.launch {
+            runGeneration(source = croppedBitmap)
+        }
+    }
+
+    fun onCropCancelled() {
+        cropDetectJob?.cancel()
+        val current = _uiState.value as? MosaicUiState.Cropping ?: return
+        val prevResult = current.previousResult
+        val prevSource = current.previousSource
+        if (prevResult != null && prevSource != null && !prevSource.isRecycled) {
+            _uiState.value = MosaicUiState.Ready(
+                sourceBitmap = prevSource,
+                result = prevResult,
+                isLoupeEnabled = loupeEnabled
+            )
+        } else {
+            _uiState.value = MosaicUiState.Empty
         }
     }
 
@@ -139,6 +230,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
         activeRenderJob?.cancel()
         modeSwitchJob?.cancel()
         exportJob?.cancel()
+        cropDetectJob?.cancel()
         loupeEnabled = false
         currentSourceBitmap = null
         lastResult = null
@@ -292,6 +384,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
         activeRenderJob?.cancel()
         modeSwitchJob?.cancel()
         exportJob?.cancel()
+        cropDetectJob?.cancel()
         currentSourceBitmap = null
         lastResult = null
         _homeBannerAsset.value = null

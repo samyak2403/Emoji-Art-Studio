@@ -104,6 +104,46 @@ object AppIcons {
         }
     }
 
+    val Close: ImageVector by lazy {
+        strokeIcon("Close") {
+            moveTo(6f, 6f)
+            lineTo(18f, 18f)
+            moveTo(18f, 6f)
+            lineTo(6f, 18f)
+        }
+    }
+
+    val Check: ImageVector by lazy {
+        strokeIcon("Check") {
+            moveTo(5f, 12.5f)
+            lineTo(9.8f, 17.3f)
+            lineTo(19f, 7f)
+        }
+    }
+
+    val RotateRight: ImageVector by lazy {
+        strokeIcon("RotateRight") {
+            moveTo(17.5f, 7.5f)
+            arcTo(7.5f, 7.5f, 0f, true, false, 19f, 14f)
+            moveTo(14.5f, 3.8f)
+            lineTo(18f, 7.5f)
+            lineTo(14f, 10.6f)
+        }
+    }
+
+    val AutoFrame: ImageVector by lazy {
+        strokeIcon("AutoFrame") {
+            // 4 corner crop brackets
+            moveTo(4f, 9f); lineTo(4f, 5.5f); quadTo(4f, 4f, 5.5f, 4f); lineTo(9f, 4f)
+            moveTo(15f, 4f); lineTo(18.5f, 4f); quadTo(20f, 4f, 20f, 5.5f); lineTo(20f, 9f)
+            moveTo(20f, 15f); lineTo(20f, 18.5f); quadTo(20f, 20f, 18.5f, 20f); lineTo(15f, 20f)
+            moveTo(9f, 20f); lineTo(5.5f, 20f); quadTo(4f, 20f, 4f, 18.5f); lineTo(4f, 15f)
+            // Inner face target ring
+            moveTo(12f, 9f)
+            arcTo(3f, 3f, 0f, true, true, 11.99f, 9f)
+        }
+    }
+
     private fun strokeIcon(
         name: String,
         build: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit

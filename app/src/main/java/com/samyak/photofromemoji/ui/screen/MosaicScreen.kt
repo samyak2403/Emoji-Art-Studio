@@ -1,6 +1,5 @@
 package com.samyak.photofromemoji.ui.screen
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,8 +81,6 @@ import com.samyak.photofromemoji.ui.theme.Obsidian
 import com.samyak.photofromemoji.ui.theme.SuccessMint
 import com.samyak.photofromemoji.ui.theme.TextSecondary
 import com.samyak.photofromemoji.util.HapticUtil
-import com.samyak.photofromemoji.util.UCropHelper
-import com.yalantis.ucrop.UCrop
 import kotlinx.coroutines.delay
 
 @Composable
@@ -119,6 +116,10 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
                     lockInReveal.snapTo(1f)
                 }
             }
+            is MosaicUiState.Cropping -> {
+                lastParticles = null
+                lockInReveal.snapTo(1f)
+            }
             MosaicUiState.Empty -> {
                 lastParticles = null
                 lockInReveal.snapTo(1f)
@@ -131,40 +132,13 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
     }
 
     val shareTitle = stringResource(R.string.share_title)
-    val cropTitle = stringResource(R.string.crop_title)
-
-    val uCropLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        when {
-            result.resultCode == Activity.RESULT_OK && data != null -> {
-                val croppedUri = UCrop.getOutput(data)
-                if (croppedUri != null) {
-                    HapticUtil.tick(view)
-                    viewModel.onCroppedPhotoReady(croppedUri)
-                } else {
-                    viewModel.onCropError("Could not read cropped image")
-                }
-            }
-            result.resultCode == UCrop.RESULT_ERROR && data != null -> {
-                val err = UCrop.getError(data)
-                viewModel.onCropError(err?.localizedMessage ?: "Crop failed")
-            }
-        }
-    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             HapticUtil.tick(view)
-            val cropIntent = UCropHelper.buildCropIntent(
-                context = context,
-                sourceUri = uri,
-                toolbarTitle = cropTitle
-            )
-            uCropLauncher.launch(cropIntent)
+            viewModel.onPhotoPicked(uri)
         }
     }
 
@@ -214,6 +188,7 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
     ) {
         val stateKey = when (uiState) {
             MosaicUiState.Empty -> "empty"
+            is MosaicUiState.Cropping -> "cropping"
             is MosaicUiState.Generating -> "generating"
             is MosaicUiState.Ready -> "canvas"
             is MosaicUiState.Error -> "error"
@@ -233,6 +208,21 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
                         bannerAsset = homeBannerAsset,
                         onChoosePhoto = launchPicker
                     )
+                }
+
+                "cropping" -> {
+                    val crop = uiState as? MosaicUiState.Cropping
+                    if (crop != null) {
+                        AutoFaceCropScreen(
+                            sourceBitmap = crop.sourceBitmap,
+                            detectedFaceRect = crop.detectedFaceRect,
+                            isDetectingFace = crop.isDetectingFace,
+                            faceNotFound = crop.faceNotFound,
+                            onRotate = viewModel::rotateCroppingPhoto,
+                            onCancel = viewModel::onCropCancelled,
+                            onConfirm = viewModel::onCropConfirmed
+                        )
+                    }
                 }
 
                 "generating" -> {
