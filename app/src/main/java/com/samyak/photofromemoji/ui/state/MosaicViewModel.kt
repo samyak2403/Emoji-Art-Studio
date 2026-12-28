@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.samyak.photofromemoji.R
 import com.samyak.photofromemoji.engine.EmojiAtlasProvider
 import com.samyak.photofromemoji.engine.EmojiMosaicEngine
+import com.samyak.photofromemoji.model.BannerAsset
 import com.samyak.photofromemoji.model.MosaicMode
 import com.samyak.photofromemoji.model.MosaicResult
 import com.samyak.photofromemoji.model.MosaicUiState
@@ -40,8 +41,8 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow<MosaicUiState>(MosaicUiState.Empty)
     val uiState: StateFlow<MosaicUiState> = _uiState.asStateFlow()
 
-    private val _homeBanner = MutableStateFlow<Bitmap?>(null)
-    val homeBanner: StateFlow<Bitmap?> = _homeBanner.asStateFlow()
+    private val _homeBannerAsset = MutableStateFlow<BannerAsset?>(null)
+    val homeBannerAsset: StateFlow<BannerAsset?> = _homeBannerAsset.asStateFlow()
 
     private val _events = MutableSharedFlow<MosaicEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<MosaicEvent> = _events.asSharedFlow()
@@ -74,9 +75,9 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
                 val raw = BitmapFactory.decodeResource(res, R.drawable.ic_banner, opts) ?: return@runCatching
-                val bannerArt = engine.generateMulticolorBanner(raw)
-                if (bannerArt != raw && !raw.isRecycled) raw.recycle()
-                _homeBanner.value = bannerArt
+                val bannerAsset = engine.generateMulticolorBannerAsset(raw)
+                if (bannerAsset.bitmap != raw && !raw.isRecycled) raw.recycle()
+                _homeBannerAsset.value = bannerAsset
             }
         }
     }
@@ -289,7 +290,7 @@ class MosaicViewModel(application: Application) : AndroidViewModel(application) 
         exportJob?.cancel()
         currentSourceBitmap = null
         lastResult = null
-        _homeBanner.value = null
+        _homeBannerAsset.value = null
         atlasProvider.clearCaches()
         super.onCleared()
     }

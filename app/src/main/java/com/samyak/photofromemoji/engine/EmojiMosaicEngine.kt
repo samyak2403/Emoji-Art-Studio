@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import com.samyak.photofromemoji.model.BannerAsset
 import com.samyak.photofromemoji.model.MosaicMode
 import com.samyak.photofromemoji.model.MosaicResult
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +17,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 class EmojiMosaicEngine(
@@ -165,7 +169,13 @@ class EmojiMosaicEngine(
         source: Bitmap,
         targetColumns: Int = 136,
         cellPx: Int = 18
-    ): Bitmap = withContext(Dispatchers.Default) {
+    ): Bitmap = generateMulticolorBannerAsset(source, targetColumns, cellPx).bitmap
+
+    suspend fun generateMulticolorBannerAsset(
+        source: Bitmap,
+        targetColumns: Int = 136,
+        cellPx: Int = 18
+    ): BannerAsset = withContext(Dispatchers.Default) {
         val trimmed = trimTransparentBounds(source)
         val cols = targetColumns.coerceIn(64, 160)
         val aspect = trimmed.height.toFloat() / trimmed.width.coerceAtLeast(1).toFloat()
@@ -188,6 +198,9 @@ class EmojiMosaicEngine(
         val heartPath = Path()
         val cellF = cellPx.toFloat()
 
+        // First pass: render full-resolution crisp heart bitmap & count visible heart cells.
+        val visibleColors = IntArray(cols * rows)
+        var visibleCount = 0
         for (y in 0 until rows) {
             currentCoroutineContext().ensureActive()
             val rowOff = y * cols
@@ -202,6 +215,8 @@ class EmojiMosaicEngine(
                 val b = ((c and 0xFF) * a) / 255
                 if (r + g + b < 6) continue
                 val finalColor = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                visibleColors[idx] = finalColor
+                visibleCount++
                 HeartRenderer.drawHeart(
                     canvas = canvas,
                     path = heartPath,
@@ -213,7 +228,125 @@ class EmojiMosaicEngine(
                 )
             }
         }
-        output
+
+        buildBannerParticles(
+            bitmap = output,
+            cols = cols,
+            rows = rows,
+            visibleColors = visibleColors,
+            visibleCount = visibleCount
+        )
+    }
+
+    private fun buildBannerParticles(
+        bitmap: Bitmap,
+        cols: Int,
+        rows: Int,
+        visibleColors: IntArray,
+        visibleCount: Int
+    ): BannerAsset {
+        val targetMax = BANNER_PARTICLE_TARGET
+        val stride = if (visibleCount > targetMax) (visibleCount.toDouble() / targetMax.toDouble()) else 1.0
+        val capacity = min(visibleCount, targetMax + 64).coerceAtLeast(0)
+
+        val normX = FloatArray(capacity)
+        val normY = FloatArray(capacity)
+        val colors = IntArray(capacity)
+        val startOX = FloatArray(capacity)
+        val startOY = FloatArray(capacity)
+        val arcX = FloatArray(capacity)
+        val arcY = FloatArray(capacity)
+        val delays = FloatArray(capacity)
+        val scales = FloatArray(capacity)
+
+        var seen = 0
+        var nextPick = 0.0
+        var out = 0
+        val colsF = cols.toFloat().coerceAtLeast(1f)
+        val rowsF = rows.toFloat().coerceAtLeast(1f)
+
+        for (y in 0 until rows) {
+            val rowOff = y * cols
+            for (x in 0 until cols) {
+                val col = visibleColors[rowOff + x]
+                if (col == 0) continue
+                if (seen >= nextPick && out < capacity) {
+                    val tx = (x + 0.5f) / colsF
+                    val ty = (y + 0.5f) / rowsF
+                    normX[out] = tx
+                    normY[out] = ty
+                    colors[out] = col
+
+                    // Deterministic hash per particle so dust scatters organically from all 4 edges.
+                    var h = (x * 73856093) xor (y * 19349663) xor (out * 83492791)
+                    h = h xor (h ushr 16)
+                    val angle = ((h and 0xFFFF) / 65535.0) * PI * 2.0
+                    val dist = 0.52f + (((h ushr 16) and 0xFF) / 255f) * 0.72f
+                    val ox = cos(angle).toFloat() * dist
+                    val oy = sin(angle).toFloat() * dist
+                    startOX[out] = ox
+                    startOY[out] = oy
+
+                    // Gentle perpendicular arc drift for silky curved flight paths.
+                    val perpSign = if ((h and 1) == 0) 1f else -1f
+                    val curveMag = (0.08f + (((h ushr 8) and 0xFF) / 255f) * 0.16f) * perpSign
+                    arcX[out] = -sin(angle).toFloat() * curveMag
+                    arcY[out] = cos(angle).toFloat() * curveMag
+
+                    // Outer particles start slightly earlier so the silhouette forms ahead of the core.
+                    val radialDist = sqrt((tx - 0.5f) * (tx - 0.5f) + (ty - 0.45f) * (ty - 0.45f))
+                    val jitter = (((h ushr 24) and 0xFF) / 255f) * 0.24f
+                    val edgeLead = (1f - (radialDist * 1.4f).coerceIn(0f, 1f)) * 0.18f
+                    delays[out] = (edgeLead + jitter).coerceIn(0f, 0.40f)
+
+                    scales[out] = 1.45f + (((h ushr 4) and 0xFF) / 255f) * 1.85f
+                    out++
+                    nextPick += stride
+                }
+                seen++
+            }
+        }
+
+        // Select up to ~140 bright highlights evenly distributed across the portrait for idle shimmer.
+        val brightCandidates = ArrayList<Int>(out / 2)
+        for (i in 0 until out) {
+            val c = colors[i]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            val lum = (r * 77 + g * 150 + b * 29) ushr 8
+            if (lum >= 105) {
+                brightCandidates.add(i)
+            }
+        }
+        val shimmerCount = min(BANNER_SHIMMER_COUNT, brightCandidates.size)
+        val shimmerIndices = IntArray(shimmerCount)
+        val shimmerPhases = FloatArray(shimmerCount)
+        if (shimmerCount > 0) {
+            val step = brightCandidates.size.toFloat() / shimmerCount.toFloat()
+            for (k in 0 until shimmerCount) {
+                val pIdx = brightCandidates[(k * step).toInt().coerceIn(0, brightCandidates.lastIndex)]
+                shimmerIndices[k] = pIdx
+                shimmerPhases[k] = ((k * 2.3999632f) % (PI * 2.0).toFloat())
+            }
+        }
+
+        return BannerAsset(
+            bitmap = bitmap,
+            cols = cols,
+            rows = rows,
+            targetNormX = normX.copyOf(out),
+            targetNormY = normY.copyOf(out),
+            colors = colors.copyOf(out),
+            startOffsetX = startOX.copyOf(out),
+            startOffsetY = startOY.copyOf(out),
+            arcCurveX = arcX.copyOf(out),
+            arcCurveY = arcY.copyOf(out),
+            delays = delays.copyOf(out),
+            scales = scales.copyOf(out),
+            shimmerIndices = shimmerIndices,
+            shimmerPhases = shimmerPhases
+        )
     }
 
     private fun trimTransparentBounds(source: Bitmap): Bitmap {
@@ -396,5 +529,7 @@ class EmojiMosaicEngine(
         private const val HD_MAX_DIMENSION = 7680
         private const val HD_MAX_PIXELS = 40_000_000L
         private const val MAX_EXPORT_CELL_PX = 72
+        private const val BANNER_PARTICLE_TARGET = 1800
+        private const val BANNER_SHIMMER_COUNT = 140
     }
 }

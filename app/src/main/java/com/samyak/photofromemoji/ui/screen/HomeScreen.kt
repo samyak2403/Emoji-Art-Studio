@@ -1,10 +1,8 @@
 package com.samyak.photofromemoji.ui.screen
 
-import android.graphics.Bitmap
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,14 +33,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.samyak.photofromemoji.R
+import com.samyak.photofromemoji.model.BannerAsset
+import com.samyak.photofromemoji.ui.components.AnimatedBannerHero
 import com.samyak.photofromemoji.ui.components.AppIcons
 import com.samyak.photofromemoji.ui.theme.AccentGold
 import com.samyak.photofromemoji.ui.theme.Obsidian
@@ -56,7 +54,7 @@ import com.samyak.photofromemoji.util.HapticUtil
  */
 @Composable
 fun HomeScreen(
-    bannerBitmap: Bitmap?,
+    bannerAsset: BannerAsset?,
     onChoosePhoto: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -72,8 +70,6 @@ fun HomeScreen(
         label = "homeCtaScale"
     )
 
-    val bannerImage = remember(bannerBitmap) { bannerBitmap?.asImageBitmap() }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -82,19 +78,16 @@ fun HomeScreen(
             .navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Large frameless edge-to-edge Multicolor ♥ portrait
+        // Large frameless edge-to-edge animated Multicolor ♥ portrait
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentAlignment = Alignment.BottomCenter
         ) {
-            if (bannerImage != null) {
-                Image(
-                    bitmap = bannerImage,
-                    contentDescription = "Artistic multicolor heart portrait",
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomCenter,
+            if (bannerAsset != null) {
+                AnimatedBannerHero(
+                    asset = bannerAsset,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = 8.dp)

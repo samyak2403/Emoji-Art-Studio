@@ -85,7 +85,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun MosaicScreen(viewModel: MosaicViewModel) {
     val uiState by viewModel.uiState.collectAsState()
-    val homeBanner by viewModel.homeBanner.collectAsState()
+    val homeBannerAsset by viewModel.homeBannerAsset.collectAsState()
     val context = LocalContext.current
     val view = LocalView.current
 
@@ -192,7 +192,7 @@ fun MosaicScreen(viewModel: MosaicViewModel) {
             when (key) {
                 "empty" -> {
                     HomeScreen(
-                        bannerBitmap = homeBanner,
+                        bannerAsset = homeBannerAsset,
                         onChoosePhoto = launchPicker
                     )
                 }
