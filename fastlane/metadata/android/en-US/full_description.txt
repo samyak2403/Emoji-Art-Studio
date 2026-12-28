@@ -1,0 +1,10 @@
+Emoji Art Studio transforms portraits and photos into emoji and multicolor heart mosaics directly on your device.
+
+Features:
+- Two mosaic modes: Emojis (matched emoji tiles) and Multicolor (tinted heart shapes)
+- Automatic face framing with manual crop, rotate, and scale controls
+- Magnifying loupe to inspect individual tiles up close
+- Compare view to toggle between the mosaic and the original photo
+- High-resolution PNG export (up to 7680 px) saved to Pictures/PhotoFromEmoji
+- Share finished portraits through the Android share sheet
+- Local on-device processing with no backend or image uploads

@@ -1,0 +1,1 @@
+Initial release with Emojis and Multicolor heart mosaic modes, auto face framing, loupe and compare tools, and high-resolution PNG export.
