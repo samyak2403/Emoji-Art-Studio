@@ -165,6 +165,10 @@ fun MagnifyingLoupe(
                         for (col in startCol..endCol) {
                             val color = colors[rowOffset + col]
                             if ((color ushr 24) == 0) continue
+                            val r = (color ushr 16) and 0xFF
+                            val g = (color ushr 8) and 0xFF
+                            val b = color and 0xFF
+                            if (r + g + b < 4) continue
                             val cellLeft = lensCenter.x + (col - centerCol) * zoomedCellPx
                             HeartRenderer.drawHeart(
                                 canvas = nativeCanvas,

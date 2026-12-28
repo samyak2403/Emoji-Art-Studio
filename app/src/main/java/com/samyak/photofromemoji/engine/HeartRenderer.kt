@@ -45,7 +45,7 @@ object HeartRenderer {
     }
 
     fun createHeartPaint(): Paint {
-        return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        return Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             style = Paint.Style.FILL
         }
     }

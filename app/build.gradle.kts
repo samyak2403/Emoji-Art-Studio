@@ -20,18 +20,18 @@ android {
     }
 
     signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
+//        create("debugConfig") {
+//            storeFile = file("${rootDir}/debug.keystore")
+//            storePassword = "android"
+//            keyAlias = "androiddebugkey"
+//            keyPassword = "android"
+//        }
     }
 
     buildTypes {
-        debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
-        }
+//        debug {
+//            signingConfig = signingConfigs.getByName("debugConfig")
+//        }
         release {
             optimization {
                 enable = true
