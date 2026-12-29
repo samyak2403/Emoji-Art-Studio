@@ -1,0 +1,1 @@
+Replaced proprietary ML Kit face detection with Android's built-in offline FaceDetector for full FOSS compatibility and a smaller APK. Removed Gradle foojay/daemon JVM auto-download config for reproducible builds.
