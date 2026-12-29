@@ -4,10 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PointF
+import android.graphics.RectF
 import android.media.FaceDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 data class NormalizedCropRect(
@@ -23,85 +23,83 @@ data class NormalizedCropRect(
 }
 
 /**
- * Uses Android's built-in offline FaceDetector to lock onto the largest frontal face
- * and expand the crop to frame hair, face, and neck for emoji portraits.
+ * Offline FOSS face detector backed by Android's built-in [android.media.FaceDetector].
+ * Detects upright frontal faces and expands the crop around the eye midpoint to frame
+ * hair, face, and neck. Tilted, profile, or faceless photos safely return null so the
+ * crop screen falls back to the full photo for manual adjustment.
  */
 object FaceCropDetector {
 
-    private const val MAX_DETECT_DIMENSION = 720
     private const val MAX_FACES = 5
-    private const val MIN_CONFIDENCE = 0.3f
+    private const val MAX_WORK_DIMENSION = 720
+    private const val MIN_CONFIDENCE = 0.30f
 
     suspend fun detectHairFaceNeckRect(bitmap: Bitmap): NormalizedCropRect? =
         withContext(Dispatchers.Default) {
             runCatching {
-                val detectBitmap = prepareRgb565EvenBitmap(bitmap) ?: return@runCatching null
-                try {
-                    val detector = FaceDetector(detectBitmap.width, detectBitmap.height, MAX_FACES)
-                    val faces = arrayOfNulls<FaceDetector.Face>(MAX_FACES)
-                    val count = detector.findFaces(detectBitmap, faces)
-                    if (count <= 0) return@runCatching null
+                if (bitmap.isRecycled || bitmap.width < 2 || bitmap.height < 2) {
+                    return@runCatching null
+                }
 
-                    val largest = faces
-                        .asSequence()
-                        .take(count)
+                val rgb565 = createRgb565WorkBitmap(bitmap) ?: return@runCatching null
+                try {
+                    val workW = rgb565.width
+                    val workH = rgb565.height
+                    val faces = arrayOfNulls<FaceDetector.Face>(MAX_FACES)
+                    val foundCount = FaceDetector(workW, workH, MAX_FACES).findFaces(rgb565, faces)
+                    if (foundCount <= 0) return@runCatching null
+
+                    val bestFace = faces
+                        .take(foundCount)
                         .filterNotNull()
                         .filter { it.confidence() >= MIN_CONFIDENCE && it.eyesDistance() > 0f }
-                        .maxByOrNull { it.eyesDistance() }
+                        .maxByOrNull { it.eyesDistance() * it.confidence() }
                         ?: return@runCatching null
 
                     val mid = PointF()
-                    largest.getMidPoint(mid)
-                    val eyeDist = largest.eyesDistance()
+                    bestFace.getMidPoint(mid)
+                    val eyeDist = bestFace.eyesDistance()
 
-                    val boxLeft = mid.x - eyeDist * 1.15f
-                    val boxRight = mid.x + eyeDist * 1.15f
-                    val boxTop = mid.y - eyeDist * 1.0f
-                    val boxBottom = mid.y + eyeDist * 1.75f
+                    // Expand generously around the eye midpoint to include hair volume, full face, and neck.
+                    val halfWidth = eyeDist * 1.75f
+                    val topOffset = eyeDist * 1.95f
+                    val bottomOffset = eyeDist * 2.45f
 
-                    val imgW = detectBitmap.width.toFloat().coerceAtLeast(1f)
-                    val imgH = detectBitmap.height.toFloat().coerceAtLeast(1f)
-                    val fw = (boxRight - boxLeft).coerceAtLeast(1f)
-                    val fh = (boxBottom - boxTop).coerceAtLeast(1f)
-
-                    // Expand upward for hair volume, downward for neck, and symmetrically for ears/hair.
-                    val left = ((boxLeft - fw * 0.44f) / imgW).coerceIn(0f, 1f)
-                    val right = ((boxRight + fw * 0.44f) / imgW).coerceIn(0f, 1f)
-                    val top = ((boxTop - fh * 0.62f) / imgH).coerceIn(0f, 1f)
-                    val bottom = ((boxBottom + fh * 0.44f) / imgH).coerceIn(0f, 1f)
+                    val left = ((mid.x - halfWidth) / workW).coerceIn(0f, 1f)
+                    val right = ((mid.x + halfWidth) / workW).coerceIn(0f, 1f)
+                    val top = ((mid.y - topOffset) / workH).coerceIn(0f, 1f)
+                    val bottom = ((mid.y + bottomOffset) / workH).coerceIn(0f, 1f)
 
                     if (right - left < 0.08f || bottom - top < 0.08f) return@runCatching null
                     NormalizedCropRect(left = left, top = top, right = right, bottom = bottom)
                 } finally {
-                    if (detectBitmap !== bitmap) detectBitmap.recycle()
+                    if (!rgb565.isRecycled) rgb565.recycle()
                 }
             }.getOrNull()
         }
 
     /**
-     * FaceDetector requires RGB_565 and an even width; downscale large images for speed.
+     * [android.media.FaceDetector] strictly requires [Bitmap.Config.RGB_565] and an even width.
      */
-    private fun prepareRgb565EvenBitmap(source: Bitmap): Bitmap? {
-        if (source.width < 2 || source.height < 2) return null
-        val maxDim = max(source.width, source.height)
-        val scale = if (maxDim > MAX_DETECT_DIMENSION) {
-            MAX_DETECT_DIMENSION.toFloat() / maxDim.toFloat()
+    private fun createRgb565WorkBitmap(source: Bitmap): Bitmap? {
+        val srcW = source.width
+        val srcH = source.height
+        val maxSide = maxOf(srcW, srcH)
+        val scale = if (maxSide > MAX_WORK_DIMENSION) {
+            MAX_WORK_DIMENSION.toFloat() / maxSide
         } else {
             1f
         }
-        var targetW = (source.width * scale).roundToInt().coerceAtLeast(2)
-        if (targetW % 2 != 0) targetW -= 1
-        val targetH = (source.height * scale).roundToInt().coerceAtLeast(2)
 
-        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(
-            source,
-            null,
-            android.graphics.Rect(0, 0, targetW, targetH),
-            paint
-        )
-        return out
+        // Round width down to the nearest even integer >= 2 as required by FaceDetector.
+        val rawW = (srcW * scale).roundToInt().coerceAtLeast(2)
+        val targetW = if (rawW % 2 == 0) rawW else (rawW - 1).coerceAtLeast(2)
+        val targetH = (srcH * (targetW.toFloat() / srcW)).roundToInt().coerceAtLeast(2)
+
+        val workBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+        val canvas = Canvas(workBitmap)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        canvas.drawBitmap(source, null, RectF(0f, 0f, targetW.toFloat(), targetH.toFloat()), paint)
+        return workBitmap
     }
 }

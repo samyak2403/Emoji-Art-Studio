@@ -109,7 +109,7 @@ private data class CropGeometry(
  *  - Pure black crop stage with dimmed outer bleed and clean white 3×3 rule-of-thirds grid
  *  - Rounded-top white scale ruler sheet with centered orange % readout and orange needle
  *  - Dark slate 2-button bottom bar: Rotate icon (left) and orange Scale tab (right)
- * On-device ML Kit face detection runs silently on open and after rotation to frame hair, face, and neck.
+ * On-device android.media.FaceDetector runs silently on open and after rotation to frame hair, face, and neck.
  */
 @Composable
 fun AutoFaceCropScreen(

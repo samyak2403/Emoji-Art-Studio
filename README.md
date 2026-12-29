@@ -7,7 +7,7 @@ Android app that turns photos into emoji and multicolor heart mosaics, processed
 ## What it does
 
 - **Two mosaic modes**: **Emojis** (matched emoji tiles) and **Multicolor** (tinted heart shapes).
-- **Face auto-framing**: uses ML Kit Face Detection to frame hair, face, and neck, with manual crop, rotate, and scale controls.
+- **Face auto-framing**: uses Android's built-in `android.media.FaceDetector` (offline FOSS) to frame upright frontal faces (hair, face, and neck), with manual crop, rotate, and scale controls.
 - **Interactive viewer**: magnifying loupe to inspect individual tiles and a compare view against the original photo.
 - **High-res export**: saves PNGs up to 7680 px (40 MP cap) to `Pictures/PhotoFromEmoji` and shares via `FileProvider`.
 - **On-device processing**: no backend or image uploads.
@@ -48,6 +48,6 @@ app/src/main/java/com/samyak/emojiartstudio/
 
 - Kotlin 2.2.10, Jetpack Compose (BOM `2026.02.01`), Material 3
 - AGP 9.5.3, Gradle Kotlin DSL
-- ML Kit Face Detection `16.1.7`
+- Built-in `android.media.FaceDetector` (zero proprietary ML dependencies)
 - JEmoji `1.7.6`
 - uCrop `2.2.11` (via JitPack)
