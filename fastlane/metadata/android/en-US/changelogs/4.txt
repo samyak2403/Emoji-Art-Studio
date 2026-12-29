@@ -1,0 +1,1 @@
+Clean F-Droid release using Android's built-in offline FaceDetector with no proprietary ML Kit or foojay dependencies.
